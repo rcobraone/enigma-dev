@@ -529,7 +529,6 @@ namespace jdi {
         key(big_count, small_count), filter(), spec_temp(spect) {}
       specialization(const specialization &other, definition_template *spect):
         key(other.key, false), filter(other.filter), spec_temp(spect) {}       
-      specialization(const specialization&)
       specialization(
         const specialization &other,
         definition_template *new_spec_temp
