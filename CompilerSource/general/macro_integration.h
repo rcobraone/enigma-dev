@@ -37,5 +37,7 @@ struct macro_push_info {
 };
 
 typedef varray<macro_push_info> macro_stack_t;
-bool macro_recurses(std::string name, macro_stack_t &mymacrostack, unsigned mymacroind);
+bool macro_recurses(const std::string& name,
+                    macro_stack_t& mymacrostack,
+                    unsigned mymacroind);
 pt skip_comments(const std::string& code, pt cwp); // Useful for locating opening parenthesis to test if a macro is being called as a function
