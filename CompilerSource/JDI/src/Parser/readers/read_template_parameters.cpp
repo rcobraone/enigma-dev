@@ -37,7 +37,8 @@ int jdip::context_parser::read_template_parameter(arg_key &argk, size_t argnum, 
     AST a;
     a.set_use_for_templates(true);
     static int iv = 0; ++iv;
-    astbuilder->parse_expression(&a, token, scope, precedence::comma+1);
+    if (astbuilder->parse_expression(&a, token, scope, precedence::comma+1))
+      return 1;
     if (argnum < temp->params.size())
     {
       argk.put_value(argnum, a.eval(error_context(herr, token)));
@@ -124,9 +125,10 @@ int jdip::context_parser::read_template_parameters(arg_key &argk, definition_tem
     token = lex->get_token_in_scope(scope, herr);
     if (token.type == TT_GREATERTHAN)
       break;
-    if (token.type == TT_SEMICOLON || token.type == TT_LEFTBRACE) {
+    if (token.type == TT_SEMICOLON || token.type == TT_LEFTBRACE ||
+        token.type == TT_ENDOFCODE) {
       token.report_errorf(herr, "Expected closing triangle bracket to template parameters before %s");
-      break;
+      return 1;
     }
     
     if (token.type == TT_COMMA) continue;
@@ -140,7 +142,7 @@ int jdip::context_parser::read_template_parameters(arg_key &argk, definition_tem
     }
     if (token.type != TT_COMMA) {
       token.report_errorf(herr, "Comma expected here before %s");
-      break;
+      return 1;
     }
   }
   
