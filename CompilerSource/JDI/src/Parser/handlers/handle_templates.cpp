@@ -88,6 +88,11 @@ int context_parser::handle_template(definition_scope *scope, token_t& token, uns
       ast = new AST();
       ast->set_use_for_templates(true);
       astbuilder->parse_expression(ast, token, temp, precedence::comma+1);
+      if (astbuilder->parse_expression(ast, token, temp, precedence::comma+1)) {
+        delete ast;
+        delete temp;
+        return 1;
+      }     
     }
     dtn = new definition_tempparam(pname, temp, ast, dtpflags);
     
