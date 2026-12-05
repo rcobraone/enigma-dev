@@ -103,6 +103,8 @@ jdi::definition_enum* jdip::context_parser::handle_enum(definition_scope *scope,
       ast = new AST();
       if (astbuilder->parse_expression(ast, token, scope, precedence::comma + 1)) {
         token.report_error(herr, "Expected const expression here");
+        delete ast; 
+        ast = NULL;       
         continue;
       }
       render_ast(*ast, "enum_values");
