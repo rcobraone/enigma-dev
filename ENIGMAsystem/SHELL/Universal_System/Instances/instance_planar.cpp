@@ -37,7 +37,7 @@ namespace enigma_user
 enigma::instance_t instance_nearest(int x,int y,int obj,bool notme)
 {
   double dist_lowest = DBL_MAX;
-  int retid = noone;
+  enigma::instance_t retid = noone;
   double xl, yl;
 
   enigma::object_basic *self =
@@ -63,7 +63,7 @@ enigma::instance_t instance_nearest(int x,int y,int obj,bool notme)
 enigma::instance_t instance_furthest(int x,int y,int obj,bool notme)
 {
   double dist_highest = -1;
-  int retid = noone;
+  enigma::instance_t retid = noone;
   double xl,yl;
   double dstclc;
 
