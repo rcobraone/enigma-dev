@@ -24,32 +24,61 @@ std::ostream errorStream(nullptr);
 
 int main(int argc, char* argv[])
 {
-  std::ofstream egmlog(fs::temp_directory_path().string() + "/enigma_libegm.log", std::ofstream::out);
-  std::ofstream elog(fs::temp_directory_path().string() + "/enigma_compiler.log", std::ofstream::out);
+  std::error_code temp_ec;
+  const fs::path temp_dir = fs::temp_directory_path(temp_ec);
 
-  std::string ENIGMA_DEBUG = (std::getenv("ENIGMA_DEBUG") ? std::getenv("ENIGMA_DEBUG") : "");
+  if (temp_ec) {
+    std::cerr << "Unable to determine temporary directory: "
+              << temp_ec.message() << std::endl;
+    return OPTIONS_ERROR;
+  }		
+  const fs::path egmlog_path = temp_dir / "enigma_libegm.log";
+  const fs::path elog_path = temp_dir / "enigma_compiler.log";
+
+  std::ofstream egmlog(egmlog_path, std::ofstream::out);
+  std::ofstream elog(elog_path, std::ofstream::out);
+
+  if (!egmlog || !elog) {
+    std::cerr << "Warning: unable to open ENIGMA log files in \""
+              << temp_dir << "\"" << std::endl;
+  }
+
+  const char* debug_env = std::getenv("ENIGMA_DEBUG");
+  const std::string ENIGMA_DEBUG = debug_env ? debug_env : "";
   if (ENIGMA_DEBUG == "TRUE") {
     outputStream.rdbuf(std::cout.rdbuf());
     errorStream.rdbuf(std::cerr.rdbuf());
   } else {
-    outputStream.rdbuf(egmlog.rdbuf());
-    errorStream.rdbuf(egmlog.rdbuf());
+    if (egmlog.is_open()) {
+      outputStream.rdbuf(egmlog.rdbuf());
+      errorStream.rdbuf(egmlog.rdbuf());
+    } else {
+      outputStream.rdbuf(std::cout.rdbuf());
+      errorStream.rdbuf(std::cerr.rdbuf());
+    }
     std::cout << "LibEGM parsing log at: " << fs::temp_directory_path().string() << "/enigma_libegm.log" << std::endl;
     std::cout << "ENIGMA compiler log at: " << fs::temp_directory_path().string() << "/enigma_compiler.log" << std::endl;
   }
-  
-  
+   
   OptionsParser options;
-  options.ReadArgs(argc, argv);
-  int result = options.HandleArgs();
+  int result = options.ReadArgs(argc, argv);
+  if (result == OPTIONS_ERROR)
+    return result;
 
+  result = options.HandleArgs();
   if (result == OPTIONS_ERROR || result == OPTIONS_HELP)
     return result;
 
   std::string input_file = options.GetOption("input").as<std::string>();
-  if (!input_file.empty() && !fs::exists(input_file)) {
-    std::cerr << "File: " + input_file + " does not exist" << std::endl;
-    return result;
+  if (!input_file.empty()) {
+    std::error_code ec;
+    if (!fs::exists(input_file, ec)) {
+      std::cerr << "Unable to access input file \""
+                << input_file << "\": "
+                << (ec ? ec.message() : "file does not exist")
+                << std::endl;
+      return OPTIONS_ERROR;
+    }
   }
   EnigmaPlugin plugin;
   plugin.Load();
@@ -75,7 +104,16 @@ int main(int argc, char* argv[])
     std::cerr.rdbuf(elog.rdbuf());
   }
   
-  plugin.SetDefinitions(options.APIyaml().c_str());
+  const std::string api_yaml = options.APIyaml();
+  syntax_error* definitions_error =
+      plugin.SetDefinitions(api_yaml.c_str());
+
+  if (definitions_error != nullptr) {
+    std::cerr << "ENIGMA_ERROR: "
+              << definitions_error->err_str << std::endl;
+    return OPTIONS_ERROR;
+  }
+
   std::string output_file;
 
   if (ENIGMA_DEBUG != "TRUE") {
@@ -98,7 +136,16 @@ int main(int argc, char* argv[])
   bool server = options.GetOption("server").as<bool>();
   if (server) {
     int port = options.GetOption("port").as<int>();
-    string ip = options.GetOption("ip").as<std::string>();
+    std::string ip = options.GetOption("ip").as<std::string>();
+
+    if (ip != "localhost" && ip != "127.0.0.1" && ip != "::1")
+    {
+      std::cerr
+          << "Server error: refusing non-loopback bind without authentication."
+          << std::endl;
+      return OPTIONS_ERROR;
+    }
+
     return RunServer(ip + ":" + std::to_string(port), plugin, options, ecb);
   }
 
@@ -135,12 +182,10 @@ int main(int argc, char* argv[])
   EventData event_data(ParseEventFile((fs::path(options.EnigmaRoot())/"events.ey").u8string()));
 
   // FIXME: move SOG to libEGM as a format and remove this dup logic
-  if (!input_file.empty() && input_file.back() == '/') input_file.pop_back();
-  std::string ext;
-  size_t dot = input_file.find_last_of('.');
-  if (dot != std::string::npos) ext = ToLower(input_file.substr(dot + 1));
+
   egm::LibEGMInit(&event_data);
-  if (!(project = egm::LoadProject(input_file))) return 1;
+  if (!(project = egm::LoadProject(input_file)))
+   return OPTIONS_ERROR;
     return plugin.BuildGame(project->game(), mode, output_file.c_str());
     
   return 1;
