@@ -212,7 +212,7 @@ int lang_CPP::compile_parseAndLink(const GameData &game, CompileState &state) {
   edbg << "Completing timeline \"Link\"" << flushl;
 
   //TODO: Linking timelines might not be strictly necessary, because scripts can now find their children through the timelines they call.
-  int lookup_id = 0;
+  size_t lookup_id = 0;
   for (const auto &timeline : game.timelines) {
     for (const auto &moment : timeline->moments()) {
       string curscrname = timeline.name;
@@ -249,6 +249,14 @@ int lang_CPP::compile_parseAndLink(const GameData &game, CompileState &state) {
 
   edbg << game.objects.size() << " Objects:\n";
   for (const auto &object : game.objects) {
+    if (object->egm_events_size() == 0 &&
+        object->legacy_events_size() != 0) {
+      user << "Invalid event data in object `" << object.name
+           << "`: legacy events exist, but EGM events are empty.\n"
+           << flushl;
+      return E_ERROR_BUILD;
+    }
+	  
     //For every object in Ism's struct, make our own
     state.parsed_objects.push_back(
       new parsed_object(
@@ -265,9 +273,6 @@ int lang_CPP::compile_parseAndLink(const GameData &game, CompileState &state) {
 
     edbg << " " << object.name << ": " << object->legacy_events().size() << " events: " << flushl;
 
-    if (object->egm_events_size() == 0 && object->legacy_events_size() != 0) {
-      std::cerr << "Some asshole populated legacy_events and not egm_events.\n";
-      abort();
     }
     for (const auto& event : object->egm_events()) {
         // For each individual event (like begin_step) in the main event (Step), parse the code
@@ -335,9 +340,19 @@ int lang_CPP::compile_parseAndLink(const GameData &game, CompileState &state) {
           return E_ERROR_SYNTAX;
         }
 
-        pr->instance_create_codes[instance.id()].object_name = instance.object_type();
-        ParsedCode* icce = pr->instance_create_codes[instance.id()].code =
-            new ParsedCode(parsed_objects[instance.object_type()]);
+        const auto object_it = parsed_objects.find(instance.object_type());
+        if (object_it == parsed_objects.end() || !object_it->second) {
+          user << "Unknown object type `"
+               << instance.object_type()
+               << "` for instance " << instance.id()
+               << " in room " << room.name << ".\n" << flushl;
+          return E_ERROR_BUILD;
+        }
+
+        auto& create_code = pr->instance_create_codes[instance.id()];
+        create_code.object_name = instance.object_type();
+        ParsedCode* icce = create_code.code =
+            new ParsedCode(object_it->second);
         icce->code = string("with (") + to_string(instance.id()) + ") {" + newcode + "\n/* */}";
         parser_main(icce, script_names);
       }
