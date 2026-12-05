@@ -53,24 +53,68 @@ namespace extensions
   void parse_extensions(vector<string> exts) {
     parsed_extensions.clear();
     
-    for (unsigned i = 0; i < exts.size(); i++)
+    for (const auto& extension : exts)
     {
-      parsed_extension pe;
-      pe.pathname = exts[i];
-      size_t pos = exts[i].find_last_of("/\\");
-      pe.name = pos == string::npos ? exts[i] : exts[i].substr(pos + 1);
-      pe.path = pos == string::npos ? ""      : exts[i].substr(0, pos + 1);
+      // Normalize separators before validating the path.
+      string normalized = extension;
+      for (char& c : normalized)
+        if (c == '\\') c = '/';
+
+      const std::filesystem::path extension_path(normalized);
+
+      // Extensions must be relative to the ENIGMA extension directory.
+      if (normalized.empty() ||
+          extension_path.is_absolute() ||
+          extension_path.has_root_name() ||
+          extension_path.has_root_directory() ||
+          normalized.find(':') != string::npos ||
+          normalized.find('"') != string::npos ||
+          normalized.find('\n') != string::npos ||
+          normalized.find('\r') != string::npos)
+      {
+        cerr << "ERROR! Invalid extension path: "
+             << extension << endl;
+        continue;
+      }
+
+      bool invalid_path = false;
+      for (const auto& component : extension_path)
+      {
+        if (component == "..")
+        {
+          invalid_path = true;
+          break;
+        }
+      }
+
+      if (invalid_path) {
+        cerr << "ERROR! Extension path traversal rejected: "
+             << extension << endl;
+
+        continue;
+      }
+		
+     parsed_extension pe;
+      pe.pathname = extension_path.lexically_normal().generic_string();
+      size_t pos = pe.pathname.find_last_of('/');
+      pe.name = pos == string::npos ? pe.pathname : pe.pathname.substr(pos + 1);
+      pe.path = pos == string::npos ? "" : pe.pathname.substr(0, pos + 1);
       for (pos = 0; pos < pe.path.length(); pos++)
         if (pe.path[pos] == '\\')
           pe.path[pos] = '/';
       
-      ifstream iey((enigma_root/"ENIGMAsystem/SHELL"/exts[i]/"About.ey").u8string().c_str());
-      if (!iey.is_open()) {
-        cout << "ERROR! Failed to open extension descriptor for " << exts[i] << endl;
-      continue;
-    }
+      const auto descriptor_path =
+          enigma_root / "ENIGMAsystem/SHELL" /
+          extension_path.lexically_normal() / "About.ey";
 
-      ey_data about = parse_eyaml(iey,exts[i]);
+      ifstream iey(descriptor_path.u8string().c_str());
+     if (!iey.is_open()) {
+        cerr << "ERROR! Failed to open extension descriptor for "
+             << pe.pathname << endl;
+        continue;
+      }
+
+      ey_data about = parse_eyaml(iey, pe.pathname);
       pe.implements = about.get("implement");
       pe.init = about.get("init");
 
@@ -87,17 +131,32 @@ namespace extensions
   {
     all_platforms.clear();
     cout << "\n\n\n\nStarting platform inspection\n";
-  std::error_code ec;
-  const std::filesystem::path platforms_path =
-      enigma_root/"ENIGMAsystem/SHELL/Platforms/";
+   std::error_code ec;
+    const std::filesystem::path platforms_path =
+        enigma_root / "ENIGMAsystem/SHELL/Platforms";	
+    std::filesystem::directory_iterator it(platforms_path, ec);
+    const std::filesystem::directory_iterator end;
 
-  for (auto& ef :
-       std::filesystem::directory_iterator(platforms_path, ec))
-  {
-    if (ec) break;
-		
-      if (!ef.is_directory()) continue;
-      const std::filesystem::path ef_path = enigma_root/"ENIGMAsystem/SHELL/Platforms"/ef/"Info/About.ey";
+    if (ec) {
+      cerr << "ERROR! Cannot inspect platform directory `"
+           << platforms_path << "': " << ec.message() << endl;
+    }
+
+    for (; !ec && it != end; it.increment(ec))
+    {
+      const auto& ef = *it;
+      const bool is_directory = ef.is_directory(ec);
+      if (ec) {
+        cerr << "WARNING! Cannot inspect `"
+             << ef.path() << "': " << ec.message() << endl;
+        ec.clear();
+       continue;
+      }
+
+      if (!is_directory) continue;
+
+      const std::filesystem::path ef_path =
+          ef.path() / "Info/About.ey";
       ifstream ext(ef_path.c_str(), ios_base::in);
       if (!ext.is_open()) continue;
 
@@ -108,6 +167,7 @@ namespace extensions
         cout << "Skipping invalid platform API under `" << ef.path().u8string() << "': File does not specify an OS it represents.";
         continue;
       }
+    }
 
   if (ec)
     cerr << "ERROR! Failed to inspect platform directory `"
