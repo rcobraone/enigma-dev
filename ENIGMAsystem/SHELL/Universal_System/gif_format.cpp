@@ -340,6 +340,7 @@ std::vector<RawImage> image_load_gif(const std::filesystem::path& filename)
   //
 
   //At the same time, save our output properties.
+  unsigned char* out = nullptr;
   const unsigned int gif_width  = screen.canvasWidth;
   const unsigned int gif_height = screen.canvasHeight;
 
@@ -361,7 +362,6 @@ std::vector<RawImage> image_load_gif(const std::filesystem::path& filename)
       static_cast<size_t>(gif_width) *
       static_cast<size_t>(gif_height);
 
-  const size_t final_size = max_pixels * 4;
   //limits 512 MiB
   constexpr size_t MaxGifOutputSize = 512ull * 1024ull * 1024ull;
 
@@ -382,7 +382,6 @@ std::vector<RawImage> image_load_gif(const std::filesystem::path& filename)
   }
 
   //Create the output buffer.
-  unsigned char *out;
   res[0].pxdata = out = new unsigned char[final_size](); // Initialize to zero.
   if (screen.gctFlag) {
     if (screen.bgColorIndex >= screen.gctSize) {
@@ -488,7 +487,7 @@ std::vector<RawImage> image_load_gif(const std::filesystem::path& filename)
       }
 
 		  
-      if (static_cast<size_t>(gctSize) * 3 > size - pos) { clearmem(out); errno = ERR_OUT_OF_BYTES; return res; }
+      if (static_cast<size_t>(lctSize) * 3 > size - pos) { clearmem(out); errno = ERR_OUT_OF_BYTES; return res; }
         localColorStart = pos;
         pos += (lctSize*3);
         colorTableSize = lctSize;
