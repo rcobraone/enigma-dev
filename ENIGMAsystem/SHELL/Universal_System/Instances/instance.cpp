@@ -126,7 +126,9 @@ void instance_deactivate_object(int obj) {
     const auto live = enigma::instance_list.find(id);
     if (live != enigma::instance_list.end() &&
         live->second &&
-        live->second->inst == inst) {
+        live->second->inst == inst &&
+        (obj == all || obj >= 100000 ||
+         inst->object_index == obj || inst->can_cast(obj))) {
       enigma::instance_deactivated_list.insert(inode_pair(id, inst));
     }
 
