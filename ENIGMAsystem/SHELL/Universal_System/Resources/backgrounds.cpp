@@ -182,6 +182,10 @@ int background_duplicate(int back) {
 void background_assign(int back, int copy_background, bool free_texture) {
   if (back == copy_background)
     return;
+
+  if (!backgrounds.exists(back) ||
+      !backgrounds.exists(copy_background))
+    return;
 	
   if (free_texture)
     backgrounds.get(back).FreeTexture();
