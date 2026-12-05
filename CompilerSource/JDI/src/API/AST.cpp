@@ -57,7 +57,11 @@ static inline string unescape(volatile const char* str, size_t len) {
   len -= pad;
   //res.reserve(len);
   for (size_t i = pad; i < len; ++i) {
-    if (str[i] == '\\')
+    if (str[i] == '\\') { 
+      if (i + 1 >= len) { 
+        res.append(1, '\\'); 
+        break; 
+      } 
       switch (str[++i]) {
         case '\\': res.append(1, '\\'); break;
         case '\"': res.append(1, '\"'); break;
@@ -80,7 +84,8 @@ static inline string unescape(volatile const char* str, size_t len) {
         case '\r': if (str[++i] != '\n') --i; break;
         default:   res.append(1, '\\');  --i; break;
       }
-    else
+    } 
+    else 
       res.append(1, str[i]);
   }
   return res;
