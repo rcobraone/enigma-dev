@@ -22,6 +22,16 @@
 
 namespace enigma
 {
+  // Allocate an instance ID without signed integer overflow.
+  inline bool instance_allocate_id(int& id)
+  {
+    if (maxid < 0 || maxid == std::numeric_limits<int>::max())
+      return false;
+
+    id = maxid++;
+    return true;
+  }
+
   void instance_change_inst(int obj, bool perf, object_graphics* inst)
   {
 	  if (!inst) return;
@@ -106,7 +116,9 @@ namespace enigma_user
 {
   enigma::instance_t instance_create(int x,int y,int object)
   {
-      int idn = enigma::maxid++;
+
+      int idn;
+      if (!enigma::instance_allocate_id(idn)) return -1;
     enigma::object_basic* ob;
       switch((int)object)
       {
@@ -123,7 +135,8 @@ namespace enigma_user
   }
 
   enigma::instance_t instance_create_depth(int x, int y, int depth, int object) {
-    int idn = enigma::maxid++;
+    int idn;
+    if (!enigma::instance_allocate_id(idn)) return -1;
     enigma::object_basic* ob;
     switch((int)object) {
       #define NEW_OBJ_PREFIX ob =
@@ -171,7 +184,8 @@ namespace enigma_user
         static_cast<enigma::object_graphics*>(
             enigma::instance_event_iterator->inst);
       
-    int idn = enigma::maxid++;
+    int idn;
+    if (!enigma::instance_allocate_id(idn)) return;
 
     enigma::object_basic* ob;
     ob = NULL;
