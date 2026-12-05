@@ -79,6 +79,12 @@ namespace enigma
       if (!fread_wrapper(&hSep,4,1,exe)) return;
       if (!fread_wrapper(&vSep,4,1,exe)) return;
 
+      if (width == 0 || height == 0) {
+        DEBUG_MESSAGE("Background load error: Invalid image dimensions.",
+                      MESSAGE_TYPE::M_ERROR);
+        return;
+      }
+
       if (height != 0 &&
           width > std::numeric_limits<size_t>::max() / height / 4)
         return;
