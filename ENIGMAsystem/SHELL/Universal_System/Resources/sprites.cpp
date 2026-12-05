@@ -203,6 +203,9 @@ bool sprite_exists(int spr) {
 }
 
 void sprite_delete(int ind, bool free_texture) {
+  if (!sprites.exists(ind))
+    return;
+	
   if (free_texture) sprites.get(ind).FreeTextures();
   sprites.destroy(ind);
 }
@@ -213,6 +216,9 @@ int sprite_duplicate(int ind) {
 
 void sprite_assign(int ind, int copy_sprite, bool free_texture) {
   if (ind == copy_sprite)
+    return;
+    
+  if (!sprites.exists(ind) || !sprites.exists(copy_sprite))
     return;
 	
   if (free_texture) sprites.get(ind).FreeTextures();
