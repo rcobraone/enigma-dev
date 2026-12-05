@@ -451,7 +451,7 @@ bool EGMFileFormat::LoadResource(const fs::path& fPath, google::protobuf::Messag
   const fs::path yamlFile = fPath.string() + "/properties.yaml";
   if (!FileExists(yamlFile)) {
     errStream << "Error: missing the resource YAML " << yamlFile << std::endl;
-    return false    
+    return false;    
   }
 
   YAML::Node yaml = YAML::LoadFile(yamlFile.string());
