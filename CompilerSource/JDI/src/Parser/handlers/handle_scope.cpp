@@ -130,12 +130,18 @@ int jdip::context_parser::handle_scope(definition_scope *scope, token_t& token, 
           #if FATAL_ERRORS
             return 1;
           #else
-            int bc = 1;
-            while (bc) {
+            size_t bc = 1;
+            while (bc && token.type != TT_ENDOFCODE) {
               token = read_next_token(scope);
-              bc += token.type == TT_LEFTPARENTH;
-              bc -= token.type == TT_RIGHTPARENTH;
+              if (token.type == TT_LEFTPARENTH)
+                ++bc;
+              else if (token.type == TT_RIGHTPARENTH)
+                --bc;
             }
+            if (token.type == TT_ENDOFCODE) {
+              token.report_error(herr, "Expected closing parenthesis before end of code.");
+              return 1;
+            }           
           #endif
         } break;
       case TT_RIGHTPARENTH: token.report_error(herr, "Stray closing parenthesis."); return 1;
