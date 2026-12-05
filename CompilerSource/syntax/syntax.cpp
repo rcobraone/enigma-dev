@@ -32,6 +32,9 @@
 #include <cstdlib>
 #include <vector>
 #include <iostream>
+#include <set>
+#include <cstddef>
+#include <limits>
 
 #include "settings.h"
 #include "general/parse_basics_old.h"
@@ -127,6 +130,7 @@ namespace syncheck
     "TT_SCOPEACCESS",
     "TT_FUNCTION",
     "TT_TYPE_NAME",
+    "TT_NAMESPACE",
     "TT_LOCGLOBAL",
     "TT_GEN_STATEMENT",
     "TT_SHORTSTATEMENT",
@@ -143,6 +147,12 @@ namespace syncheck
     "TT_S_NEW",
     "<implicit semicolon>"
   };
+
+  static_assert(
+      sizeof(TTN) / sizeof(TTN[0]) == TT_IMPLICIT_SEMICOLON + 1,
+      "TTN must contain a name for every token type"
+  ); 
+  
   struct token {
     TT type;
     string content;
@@ -159,13 +169,22 @@ namespace syncheck
     token(TT t, unsigned m,  string ct, pt p,pt l,bool s,bool bnf,bool ol,int ml): type(t), content(ct), pos(p), length(l), separator(s), breakandfollow(bnf), operatorlike(ol), macrolevel(ml), match(m), ext(NULL) {}
     token(TT t, jdi::definition *ex, string ct, pt p,pt l,bool s,bool bnf,bool ol,int ml): type(t), content(ct), pos(p), length(l), separator(s), breakandfollow(bnf), operatorlike(ol), macrolevel(ml), match(0), ext(ex) {}
     operator string() {
-      char buf[12]; sprintf(buf,"%lu",(long unsigned)pos);
-      string str = string(TTN[type]) + "{" + buf + ", ";
-      sprintf(buf,"%lu",(long unsigned)length); str += buf; str += ", ";
+      const int type_index = static_cast<int>(type);
+      const int type_count = static_cast<int>(
+          sizeof(TTN) / sizeof(TTN[0]));
+      const char* type_name =
+          (type_index >= 0 && type_index < type_count)
+              ? TTN[type_index]
+              : "TT_ERROR";
+
+      string str = string(type_name) + "{" +
+          std::to_string(static_cast<unsigned long long>(pos)) + ", ";
+      str += std::to_string(static_cast<unsigned long long>(length));
+      str += ", ";
       str += separator ? "separated, " : "unseparated, ";
       str += breakandfollow ? "breakandfollow, " : "nobreak, ";
       str += operatorlike ? "operatorlike, " : "notoperator, ";
-      sprintf(buf,"%d",macrolevel); str += buf;
+      str += std::to_string(macrolevel);
       return str + "}";
     }
   };
@@ -254,14 +273,16 @@ namespace syncheck
       }
 
       if (is_useless(code[pos])) {
-        while (is_useless(code[++pos]));
+        while (pos < code.length() && is_useless(code[pos]))
+          ++pos;
         continue;
       }
 
       if (is_letter(code[pos]))
       {
         const pt spos = pos;
-        while (is_letterd(code[++pos]));
+        while (pos < code.length() && is_letterd(code[pos]))
+          ++pos;
         string name = code.substr(spos,pos-spos);
 
         //Is this in our blacklist?
@@ -383,9 +404,9 @@ namespace syncheck
             lex.push_back(token(TT_SEMICOLON, ";", superPos, 1, true, false, false, mymacroind));
           pos++; continue;
         case ':':
-            if (code[pos+1] == '=')
+            if (pos + 1 < code.length() && code[pos+1] == '=')
               lex.push_back(token(TT_ASSOP, ":", superPos, 2, true, false, false, mymacroind)), pos += 2;
-            else if (code[pos+1] == ':') {
+            else if (pos + 1 < code.length() && code[pos+1] == ':') {
               return (syerr = "Cannot handle :: with current parser configuration. Oops.", superPos);
 
               lex.push_back(token(TT_SCOPEACCESS, "::", superPos, 2, false, false, true, mymacroind)), pos += 2;
@@ -514,7 +535,7 @@ namespace syncheck
               lex.push_back(token(TT_UNARYPRE, code.substr(pos,sz), superPos, sz, false, false, true, mymacroind));
             else if (sz == 2)
               lex.push_back(token(TT_UNARYPOST, code.substr(pos,sz), superPos, sz, false, true, false, mymacroind));
-            else if (code[pos+1] == '=')
+            else if (pos + 1 < code.length() && code[pos+1] == '=')
               lex.push_back(token(TT_ASSOP, code.substr(pos,2), superPos, sz = 2, false, false, true, mymacroind));
             else
               lex.push_back(token(TT_OPERATOR, code.substr(pos,sz), superPos, sz, false, false, true, mymacroind));
@@ -570,7 +591,7 @@ namespace syncheck
               while (++pos < code.length() and code[pos] != '\n' and code[pos] != '\r');
               continue;
             }
-            if (code[pos+1] == '*') { ++pos; // GM /**/ Comments
+            if (pos + 1 < code.length() && code[pos+1] == '*') { ++pos; // GM /**/ Comments
               while (++pos < code.length() and (code[pos] != '/' or code[pos-1] != '*'));
               pos++; continue;
             }
@@ -637,6 +658,10 @@ namespace syncheck
             #ifndef WRITE_UNIMPLEMENTED_TXT
             syerr = "Unknown function or script `" + lex[i].content + "'";
             if (lex[lex[i+1].match+1].type == TT_DECIMAL)
+            const unsigned closing = lex[i+1].match;
+            if (closing < lex.size() &&
+                closing + 1 < lex.size() &&
+                lex[closing+1].type == TT_DECIMAL)           
               syerr += ": use semicolon to separate object ID and variable name.";
             return lex[i].pos;
             #else
@@ -649,7 +674,7 @@ namespace syncheck
           {
             if (lex[i+1].type == TT_ASSOP)
               return (syerr = "Invalid assignment to function `" + lex[i].content + "'", lex[i+1].pos);
-            if (lex[i+1].type == TT_ASSOP)
+            if (lex[i+1].type == TT_OPERATOR)
               return (syerr = "Invalid operation on function `" + lex[i].content + "'", lex[i+1].pos);
             continue;
           }
@@ -659,6 +684,13 @@ namespace syncheck
             unsigned params = 0, exceeded_at = 0;
             unsigned minarg, maxarg; current_language->definition_parameter_bounds(lex[i].ext, minarg, maxarg);
             const unsigned lm = lex[i+1].match;
+
+            if (lm <= i+1 || lm >= lex.size() ||
+                lex[lm].type != TT_ENDPARENTH) {
+              syerr = "Invalid function argument list";
+              return lex[i].pos;
+
+           
             for (unsigned ii = i+2; ii < lm; ii++)
             {
               if (lex[ii].type == TT_COMMA) {
