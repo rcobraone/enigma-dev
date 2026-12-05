@@ -37,16 +37,30 @@
 #include <iostream>
 #include <cstdio>
 #include <string>
+#include <functional>
 
 using namespace std;
 
 namespace jdi {
   ref_stack::ref_stack(): name(), ndef(NULL), ntop(NULL), nbottom(NULL), sz(0) {}
   ref_stack::ref_stack(ref_stack& rf): name(), ndef(NULL), ntop(NULL), nbottom(NULL), sz(0) { swap(rf); }
-  ref_stack::ref_stack(const ref_stack& rf) { /* cerr << "IMPLICITLY DUPLICATED REF STACK (CTOR)" << endl; */ copy(rf); }
+  ref_stack::ref_stack(const ref_stack& rf):
+      name(),
+      ndef(NULL),
+      ntop(NULL),
+      nbottom(NULL),
+      sz(0) {
+      swap(temp);
+  }
   ref_stack::~ref_stack() { clear(); }
   
-  ref_stack &ref_stack::operator= (const ref_stack& rf) { clear(); copy(rf); return *this; }
+  ref_stack &ref_stack::operator= (const ref_stack& rf) {
+    if (this != &rf) {
+      ref_stack temp(rf);
+      swap(temp);
+    }
+    return *this;
+  }
   
   ref_stack &ref_stack::operator= (ref_stack& rf) { swap(rf); return *this; }
   
@@ -59,13 +73,36 @@ namespace jdi {
   ref_stack::node_func::~node_func() {}
   ref_stack::node_memptr::~node_memptr() {}
   
-  ref_stack::node* ref_stack::node::duplicate() {
-    if (type == RT_ARRAYBOUND) return new node_array(NULL,((node_array*)this)->bound);
-    if (type == RT_FUNCTION) return new node_func(NULL,((node_func*)this)->params);
-    if (type == RT_MEMBER_POINTER)
-      return new node_memptr(NULL, ((node_memptr*)this)->member_of);
-    return new node(NULL,type);
+ref_stack::node* ref_stack::node::duplicate() {
+  if (type == RT_ARRAYBOUND) {
+    return new node_array(
+        NULL,
+        static_cast<node_array*>(this)->bound
+    );
   }
+
+  if (type == RT_FUNCTION) {
+    node_func* source = static_cast<node_func*>(this);
+
+    parameter_ct copied_params;
+
+    for (size_t i = 0; i < source->params.size(); ++i) {
+      parameter copied(source->params[i]);
+      copied_params.throw_on(copied);
+    }
+
+    return new node_func(NULL, copied_params);
+  }
+
+  if (type == RT_MEMBER_POINTER) {
+    return new node_memptr(
+        NULL,
+        static_cast<node_memptr*>(this)->member_of
+    );
+  }
+
+  return new node(NULL, type);
+}
   
   size_t ref_stack::node::arraysize() const {
     dbg_assert(this->type == RT_ARRAYBOUND);
@@ -133,6 +170,9 @@ namespace jdi {
   }
   
   void ref_stack::free(node* n) {
+    if (!n)
+      return;
+	  
     switch (n->type) {
       case RT_FUNCTION: delete (node_func*)n; break;
       case RT_ARRAYBOUND: delete (node_array*)n; break;
@@ -145,19 +185,30 @@ namespace jdi {
     if (this == &rf)
       return;
 	  
-    name = rf.name;
-    ndef = rf.ndef;
-    sz = rf.sz;
-    if (!rf.nbottom) {
-      ntop = nbottom = NULL;
-      return;
-    }
-    nbottom = ntop = rf.ntop->duplicate();
-    for (node *c = rf.ntop->previous; c; c = c->previous) {
-      nbottom->previous = c->duplicate();
-      nbottom = nbottom->previous;
-    }
+  ref_stack temp;
+
+  temp.name = rf.name;
+  temp.ndef = rf.ndef;
+
+  for (node* current = rf.ntop;
+       current;
+       current = current->previous) {
+
+    node* duplicated = current->duplicate();
+
+    if (temp.nbottom)
+      temp.nbottom->previous = duplicated;
+    else
+      temp.ntop = duplicated;
+
+    temp.nbottom = duplicated;
+    ++temp.sz;
+
   }
+
+  swap(temp);
+  }
+  
   void ref_stack::swap(ref_stack& rf) {
     name.swap(rf.name);
     definition* sdef = ndef;
@@ -245,9 +296,20 @@ namespace jdi {
   variadic(p.variadic),
   default_value(p.default_value ? p.default_value->duplicate() : NULL)
   {}
- 
+  
   ref_stack::parameter::parameter(const full_type& ft, AST* dv): full_type(ft), variadic(false), default_value(dv) {}
   ref_stack::parameter::~parameter() { delete default_value; }
+  ref_stack::parameter&
+  ref_stack::parameter::operator=(const parameter& other) {
+   if (this == &other)
+    return *this;
+
+    parameter temp(other);
+    swap(temp);
+  
+    return *this;
+  }
+  
     
   void ref_stack::parameter::swap(ref_stack::parameter &param) {
     full_type::swap(param);
@@ -395,7 +457,13 @@ namespace jdi {
       doublecheck_size(i, j, true);
       if (i->type != j->type) return i->type < j->type;
       if (i->type == RT_ARRAYBOUND and i->arraysize() != j->arraysize()) return i->arraysize() < j->arraysize();
-      if (i->type == RT_FUNCTION and ((node_func*)i)->params != ((node_func*)j)->params) return ((node_func*)i)->params < ((node_func*)j)->params;
+      if (i->type == RT_FUNCTION and ((node_func*)i)->params != ((node_func*)j)->params) 
+      if (i->type == RT_MEMBER_POINTER) {
+        definition_class* lhs = ((node_memptr*)i)->member_of;
+        definition_class* rhs = ((node_memptr*)j)->member_of;
+        if (lhs != rhs)
+          return std::less<definition_class*>()(lhs, rhs);
+      }
     }
     return false;
   }
@@ -406,31 +474,21 @@ namespace jdi {
       doublecheck_size(i, j, false);
       if (i->type != j->type) return i->type > j->type;
       if (i->type == RT_ARRAYBOUND and i->arraysize() != j->arraysize()) return i->arraysize() > j->arraysize();
-      if (i->type == RT_FUNCTION and ((node_func*)i)->params != ((node_func*)j)->params) return ((node_func*)i)->params > ((node_func*)j)->params;
+      if (i->type == RT_FUNCTION and ((node_func*)i)->params != ((node_func*)j)->params) 
+      if (i->type == RT_MEMBER_POINTER) {
+        definition_class* lhs = ((node_memptr*)i)->member_of;
+        definition_class* rhs = ((node_memptr*)j)->member_of;
+        if (lhs != rhs)
+          return std::less<definition_class*>()(rhs, lhs);
+      }
     }
     return false;
   }
   bool ref_stack::operator<= (const ref_stack& other) const {
-    if (size() < other.size()) return true;
-    if (size() > other.size()) return false;
-    for (node *i = ntop, *j = other.ntop; i or j; i = i->previous, j = j->previous) {
-      doublecheck_size(i, j, true);
-      if (i->type != j->type) return i->type < j->type;
-      if (i->type == RT_ARRAYBOUND and i->arraysize() != j->arraysize()) return i->arraysize() < j->arraysize();
-      if (i->type == RT_FUNCTION and ((node_func*)i)->params != ((node_func*)j)->params) return ((node_func*)i)->params < ((node_func*)j)->params;
-    }
-    return false;
+    return !(other < *this);
   }
   bool ref_stack::operator>= (const ref_stack& other) const {
-    if (size() > other.size()) return true;
-    if (size() < other.size()) return false;
-    for (node *i = ntop, *j = other.ntop; i or j; i = i->previous, j = j->previous) {
-      doublecheck_size(i, j, false);
-      if (i->type != j->type) return i->type >= j->type;
-      if (i->type == RT_ARRAYBOUND and i->arraysize() != j->arraysize()) return i->arraysize() > j->arraysize();
-      if (i->type == RT_FUNCTION and ((node_func*)i)->params != ((node_func*)j)->params) return ((node_func*)i)->params > ((node_func*)j)->params;
-    }
-    return true;
+    return !(*this < other);
   }
   
   bool ref_stack::parameter_ct::operator==(const ref_stack::parameter_ct& other) const {
@@ -460,18 +518,10 @@ namespace jdi {
     return false;
   }
   bool ref_stack::parameter_ct::operator>=(const ref_stack::parameter_ct& other) const {
-    if (size() > other.size()) return true;
-    if (size() < other.size()) return false;
-    for (size_t i = 0; i < size(); ++i)
-      if ((*this)[i] < other[i]) return (*this)[i] > other[i];
-    return true;
+    return !(*this < other);
   }
   bool ref_stack::parameter_ct::operator<=(const ref_stack::parameter_ct& other) const {
-    if (size() < other.size()) return true;
-    if (size() > other.size()) return false;
-    for (size_t i = 0; i < size(); ++i)
-      if ((*this)[i] != other[i]) return (*this)[i] < other[i];
-    return true;
+    return !(other < *this);
   }
   
   bool ref_stack::parameter::operator==(const ref_stack::parameter& other) const {

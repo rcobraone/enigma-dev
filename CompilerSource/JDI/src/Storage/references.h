@@ -25,12 +25,13 @@
 
 #ifndef _REFERENCES__H
 #define _REFERENCES__H
-
+#include <cstddef> 
 #include <string>
 #include "definition_forward.h"
 
 namespace jdi {
   using std::string;
+  using std::size_t;
   /**
     @struct jdi::ref_stack
     @brief  A stack-like structure representing C referencers.
@@ -138,8 +139,8 @@ namespace jdi {
     /// Swap-action data transfer operator: DOES NOT COPY. Implemented to combat ABYSMAL RVO in g++.
     ref_stack& operator= (ref_stack& rf);
     
-    /// Make a copy of the given ref_stack, DISCARDING any stored nodes! Call clear() first.
-    /// @warning If the stack is not empty upon invoking this method, memory will be leaked.
+    /// Make an independent copy of another ref_stack.
+    /// Existing contents are replaced only after successful copying.
     void copy(const ref_stack &rf);
     /// Swap contents with another ref_stack. This method is completely safe.
     void swap(ref_stack &rf);
@@ -226,6 +227,7 @@ struct node_func: node {
     AST *default_value; ///< An AST if a default value was given. NULL otherwise.
     
     parameter(); ///< Default constructor.
+    parameter(const parameter& other); ///< Deep-copy constructor.
     parameter(const full_type& ft, AST *default_value); ///< Construct by copying a full_type and accepting an optional default value AST.
     ~parameter(); ///< Destructor; frees the default value AST.
     void swap_in(full_type& param); ///< Swap contents with another parameter class.
