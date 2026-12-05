@@ -5,6 +5,23 @@
 #include <sstream>
 #include <string>
 #include <stack>
+#include <cstdlib>
+#include <ctime>
+
+bool IsInside(const fs::path& file, const fs::path& root) {
+  std::error_code ec;
+  const fs::path relative = fs::relative(file, root, ec);
+
+  if (ec)
+    return false;
+
+  if (relative.empty())
+    return true;
+
+  auto it = relative.begin();
+  return it == relative.end() || *it != "..";
+}
+
 
 bool StartsWith(const string &str, const string &prefix) {
   if (prefix.length() > str.length()) return false;
@@ -12,11 +29,7 @@ bool StartsWith(const string &str, const string &prefix) {
 }
 
 string StripPath(string fName) {
-  size_t pos = fName.find_last_of('/');
-  if (pos == string::npos)
-    return fName;
-
-  return fName.substr(pos+1, fName.length());
+  return fs::path(fName).filename().string();
 }
 
 bool CreateDirectory(const fs::path &directory) {
@@ -38,14 +51,21 @@ bool CreateDirectoryRecursive(const fs::path &directory) {
     dirs.pop();
   }
     
-  return !dirs.empty();
+  return dirs.empty();
 }
 
 fs::path InternalizeFile(const fs::path &file,
                          const fs::path &directory, const fs::path &egm_root) {
   const fs::path data = "data";
-  fs::path demistified = fs::canonical(fs::absolute(file));
-  if (StartsWith(demistified.string(), egm_root.string())) {
+  std::error_code ec;
+  fs::path demistified = fs::canonical(fs::absolute(file), ec);
+  if (ec) {
+    std::cerr << "Failed to resolve \"" << file
+              << "\": " << ec.message() << std::endl;
+    return "";
+  }
+
+  if (IsInside(demistified.string(), egm_root.string())) {
     return fs::relative(demistified, directory);
   }
   if (!CreateDirectory(directory/data)) {
@@ -53,10 +73,12 @@ fs::path InternalizeFile(const fs::path &file,
               << "\" into EGM: could not create output directory." << std::endl;
     return "";
   }
-  fs::path relative = data/StripPath(file.string());
+  fs::path relative = data/file.filename();
 
-  if (!fs::copy_file(file, directory/relative)) {
-    std::cerr << "Failed to copy \"" << file << "\" into EGM." << std::endl;
+  std::error_code ec;
+  if (!fs::copy_file(file, directory/relative, ec)) {
+    std::cerr << "Failed to copy \"" << file
+              << "\" into EGM: " << ec.message() << std::endl;
     return "";
   }
 
@@ -74,7 +96,7 @@ fs::path TempFileName(const string &pattern) {
       prefix += std::to_string(rand() % 10);
   }
   std::string name = prefix + pattern + std::to_string(increment++);
-  return (fs::temp_directory_path().string() + '/' + name);
+  return fs::temp_directory_path() / name;
 }
 
 void DeleteFile(const fs::path &fName) {
@@ -82,15 +104,24 @@ void DeleteFile(const fs::path &fName) {
 }
 
 void DeleteFolder(const fs::path &fName) {
-  fs::remove_all(fName);
+  std::error_code ec;
+  fs::remove_all(fName, ec);
+
+  if (ec) {
+    std::cerr << "Failed to remove folder \""
+              << fName << "\": "
+              << ec.message() << std::endl;
+  }
 }
 
 bool FolderExists(const string &folder) {
   const fs::path f = folder;
-  return (fs::exists(f) && fs::is_directory(f));
+  std::error_code ec;
+  return fs::is_directory(f, ec) && !ec;
 }
 
 bool FileExists(const string &fName) {
   const fs::path f = fName;
-  return (fs::exists(f) && fs::is_regular_file(f));
+  std::error_code ec;
+  return fs::is_regular_file(f, ec) && !ec;
 }
