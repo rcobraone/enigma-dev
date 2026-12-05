@@ -19,6 +19,7 @@
 #include "Widget_Systems/widgets_mandatory.h"
 #include "zlib.h"
 
+#include <cstdint>
 #include <string>
 #include <memory>
 #include <limits>
@@ -45,6 +46,10 @@ return nullptr;
 
   // Detect possible integer overflow in compressBound().
   if (output_bound < input_size)
+    return nullptr;
+    
+  if (static_cast<uintmax_t>(output_bound) >
+      static_cast<uintmax_t>(std::numeric_limits<size_t>::max()))
     return nullptr;
 
   uLongf outsize = static_cast<uLongf>(output_bound);
