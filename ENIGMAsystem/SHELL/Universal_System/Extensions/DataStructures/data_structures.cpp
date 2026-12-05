@@ -35,7 +35,7 @@
 #include <limits>
 #include <deque>
 #include <vector>
-
+#include <memory>
 #include <sstream>
 #include <string>
 #include <cstring>
@@ -124,6 +124,46 @@ class grid
         throw std::bad_array_new_length();
       grid_array = new t[static_cast<size_t>(w) * h];
     }
+    
+ grid(const grid& other)
+    : xgrid(0), ygrid(0), grid_array(nullptr)
+{
+    copy(other);
+}
+
+grid& operator=(const grid& other)
+{
+    copy(other);
+    return *this;
+}
+
+grid(grid&& other) noexcept
+    : xgrid(other.xgrid),
+      ygrid(other.ygrid),
+      grid_array(other.grid_array)
+{
+    other.xgrid = 0;
+    other.ygrid = 0;
+    other.grid_array = nullptr;
+}
+
+grid& operator=(grid&& other) noexcept
+{
+    if (this != &other)
+    {
+        delete[] grid_array;
+
+        xgrid = other.xgrid;
+        ygrid = other.ygrid;
+        grid_array = other.grid_array;
+
+        other.xgrid = 0;
+        other.ygrid = 0;
+        other.grid_array = nullptr;
+    }
+
+    return *this;
+}   
     ~grid() {
         delete[] grid_array;
     }
@@ -154,15 +194,17 @@ class grid
                 std::numeric_limits<size_t>::max() / h)
             throw std::bad_array_new_length();
 
-        t *new_grid_array = new t[static_cast<size_t>(w) * h];
+        std::unique_ptr<t[]> new_grid_array(
+            new t[static_cast<size_t>(w) * h]);
         const unsigned int wm = minv(xgrid, w), hm = minv(ygrid, h);
         for (unsigned i = 0; i < hm; i++)
             for (unsigned ii = 0; ii < wm; ii++)
-                new_grid_array[i * w + ii] = grid_array[i * xgrid + ii];
+                new_grid_array[static_cast<size_t>(i) * w + ii] =
+                    grid_array[static_cast<size_t>(i) * xgrid + ii];
 
         delete[] grid_array;
 
-        grid_array = new_grid_array;
+        grid_array = new_grid_array.release();
         xgrid = w;
         ygrid = h;
     }
@@ -171,28 +213,24 @@ class grid
         if (this == &copy_id)
             return;
 
-        delete[] grid_array;
         if (copy_id.ygrid != 0 &&
             copy_id.xgrid > std::numeric_limits<size_t>::max() / copy_id.ygrid)
             throw std::bad_array_new_length();
 
         const size_t count =
             static_cast<size_t>(copy_id.ygrid) * copy_id.xgrid;
-        t *new_array = new t[count];
+        std::unique_ptr<t[]> new_array(new t[count]);
 
-        try {
-            for (unsigned i = 0; i < copy_id.ygrid; i++)
-                for (unsigned ii = 0; ii < copy_id.xgrid; ii++)
-                    new_array[static_cast<size_t>(i) * copy_id.xgrid + ii] =
-                        copy_id.grid_array[static_cast<size_t>(i) *
-                                           copy_id.xgrid + ii];
-        } catch (...) {
-            delete[] new_array;
-            throw;
-        }
+        for (unsigned i = 0; i < copy_id.ygrid; i++)
+            for (unsigned ii = 0; ii < copy_id.xgrid; ii++)
+                new_array[static_cast<size_t>(i) * copy_id.xgrid + ii] =
+                    copy_id.grid_array[static_cast<size_t>(i) *
+                                       copy_id.xgrid + ii];
 
+
+        // Replace the old allocation only after copying succeeds.
         delete[] grid_array;
-        grid_array = new_array;
+        grid_array = new_array.release();
         xgrid = copy_id.xgrid;
         ygrid = copy_id.ygrid;
     }
@@ -207,17 +245,16 @@ class grid
     void insert(const unsigned int x, const unsigned int y, const t val)
     {
         if (x < xgrid && y < ygrid)
-            grid_array[y * xgrid + x] = val;
-    }
+            grid_array[static_cast<size_t>(y) * xgrid + x] = val;
     void add(const unsigned int x, const unsigned int y, const t val)
     {
         if (x < xgrid && y < ygrid)
-            grid_array[y * xgrid + x] += val;
+            grid_array[static_cast<size_t>(y) * xgrid + x] += val;
     }
     void multiply(const unsigned int x, const unsigned int y, const double val)
     {
         if (x < xgrid && y < ygrid)
-            grid_array[y * xgrid + x] *= val;
+            grid_array[static_cast<size_t>(y) * xgrid + x] *= val;
     }
     void insert_region(const unsigned int x1, const unsigned int y1, unsigned int x2, const unsigned int y2, const t val)
     {
@@ -254,7 +291,7 @@ class grid
 
        for (unsigned int i = ty1; i < py2; i++)
            for (unsigned int ii = tx1; ii < px2; ii++)
-                   grid_array[i * xgrid + ii] += val;
+                   grid_array[static_cast<size_t>(i) * xgrid + ii] *= val;
     }
     void multiply_region(const unsigned int x1, const unsigned int y1, unsigned int x2, const unsigned int y2, const double val)
     {
