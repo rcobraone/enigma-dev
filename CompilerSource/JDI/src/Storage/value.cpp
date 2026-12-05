@@ -45,6 +45,22 @@ namespace jdi {
       memcpy((void*)val.s, v.val.s, l);
     }
   }
+
+  value& value::operator=(const value& v) {
+    if (this == &v)
+      return *this;
+
+    value copy(v);
+
+    if (type == VT_STRING)
+      delete[] val.s;
+
+    val = copy.val;
+    type = copy.type;
+    copy.type = VT_NONE;
+    return *this;
+  }
+ 
   value::~value() { if (type == VT_STRING) delete[] val.s; }
   
   std::string value::toString() const {
@@ -81,6 +97,6 @@ namespace jdi {
   value::operator int()    const { if (type == VT_INTEGER) return val.i; if (type == VT_DOUBLE) return (int)val.d; return 0; }
   value::operator long()   const { if (type == VT_INTEGER) return val.i; if (type == VT_DOUBLE) return (long)val.d; return 0; }
   value::operator double() const { if (type == VT_DOUBLE) return val.d; if (type == VT_INTEGER) return val.i; return 0; }
-  value::operator bool()   const { if (type == VT_INTEGER) return val.i; if (type == VT_DOUBLE) return fabs(val.d) < DBL_EPSILON; return 0; }
+  value::operator bool()   const { if (type == VT_INTEGER) return val.i != 0; if (type == VT_DOUBLE) return val.d != 0.0; if (type == VT_STRING) return val.s && val.s[0] != '\0'; return 0; 
   value::operator const char*() const { if (type == VT_STRING) return val.s; return NULL; }
 }

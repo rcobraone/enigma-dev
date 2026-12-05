@@ -65,6 +65,7 @@ namespace jdi {
     value(const char* v); ///< Construct a new value consuming and representing a const char*. Once you pass a const char*, it belongs to this class.
     value(std::string v); ///< Construct a new value representing a copy of the passed string. This operates in O(N).
     value(const value& v); ///< Copy a value. Handles allocation issues.
+    value& operator=(const value& v);
     value(const VT& t); ///< Construct with only a value type
     ~value(); ///< Default destructor; handles freeing any strings.
     
