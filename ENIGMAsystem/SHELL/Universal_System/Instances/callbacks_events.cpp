@@ -15,6 +15,7 @@
 *** with this code. If not, see <http://www.gnu.org/licenses/>
 **/
 
+#include "callbacks_events.h"
 #include <list>
 
 namespace enigma {
