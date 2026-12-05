@@ -133,8 +133,17 @@ template <class T> struct lua_table {
       it = sparse.erase(it);
     }
 
-    if (mx_size < length)
-      mx_size = length;
+    mx_size = length;
+
+    if (!sparse.empty()) {
+      const size_t last_index = sparse.rbegin()->first;
+      const size_t sparse_size =
+          last_index == std::numeric_limits<size_t>::max()
+              ? last_index
+              : last_index + 1;
+
+      mx_size = my_max(mx_size, sparse_size);
+    }
   }
 
   T& operator*() {
