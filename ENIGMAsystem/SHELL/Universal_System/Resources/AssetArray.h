@@ -131,7 +131,7 @@ class AssetArray {
 
   int add(T&& asset) {
     const size_t id = size();
-    if (id > static_cast<size_t>(std::numeric_limits<int>::max()))
+    if (id >= static_cast<size_t>(std::numeric_limits<int>::max()))
       return -1;
 
     assets_.emplace_back(std::move(asset));
@@ -141,7 +141,10 @@ class AssetArray {
   int assign(int id, T&& asset) {
     if (id < 0) {
       return id;
-    }	  
+    }
+    if (id == std::numeric_limits<int>::max()) {
+      return -1;
+    }   	  
     if (exists(id)) assets_[id].destroy();
     else {
     
@@ -195,6 +198,10 @@ class AssetArray {
   T* data() { return assets_.data(); }
 
   void resize(size_t count) {
+    if (count > static_cast<size_t>(
+                    std::numeric_limits<int>::max()))
+      return;
+	  
     assets_.resize(count);
   }
 
