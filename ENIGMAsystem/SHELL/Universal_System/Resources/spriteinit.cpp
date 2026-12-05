@@ -194,7 +194,7 @@ namespace enigma
         if (nullhere)
         {
           DEBUG_MESSAGE("Sprite load error: Null terminator expected", MESSAGE_TYPE::M_ERROR);
-          break;
+          return;
         }
       }
       
