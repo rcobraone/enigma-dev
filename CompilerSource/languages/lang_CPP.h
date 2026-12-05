@@ -32,8 +32,13 @@ struct lang_CPP: language_adapter {
   jdi::context definitions;
 
   /// The ENIGMA namespace.
-  jdi::definition_scope *namespace_enigma, *namespace_enigma_user;
-  jdi::definition *enigma_type__var, *enigma_type__variant, *enigma_type__varargs;
+
+  jdi::definition_scope *namespace_enigma = nullptr;
+  jdi::definition_scope *namespace_enigma_user = nullptr;
+
+  jdi::definition *enigma_type__var = nullptr;
+  jdi::definition *enigma_type__variant = nullptr;
+  jdi::definition *enigma_type__varargs = nullptr;
 
   // Utility
   string get_name() final;
