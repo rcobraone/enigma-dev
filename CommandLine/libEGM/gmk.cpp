@@ -27,6 +27,7 @@
 #include <future>
 #include <functional>
 #include <unordered_map>
+#include <cstdint>
 #include <vector>
 #include <set>
 
@@ -85,31 +86,67 @@ void writeTempBMPFile(const std::filesystem::path& write_fname, std::unique_ptr<
         << bmp[0] << bmp[1] << "'" << std::endl;
     return;
   }
-  unsigned pixeloffset = bmp[10] + 256 * bmp[11]; //where the pixel data starts
+  const size_t pixeloffset =
+      static_cast<size_t>(bmp[10]) |
+      (static_cast<size_t>(bmp[11]) << 8) |
+      (static_cast<size_t>(bmp[12]) << 16) |
+      (static_cast<size_t>(bmp[13]) << 24); // where the pixel data starts
   //read width and height from BMP header
-  size_t w = bmp[18] + bmp[19] * 256;
-  size_t h = bmp[22] + bmp[23] * 256;
+  const size_t w =
+      static_cast<size_t>(bmp[18]) |
+      (static_cast<size_t>(bmp[19]) << 8) |
+      (static_cast<size_t>(bmp[20]) << 16) |
+      (static_cast<size_t>(bmp[21]) << 24);
+  const size_t h =
+      static_cast<size_t>(bmp[22]) |
+      (static_cast<size_t>(bmp[23]) << 8) |
+      (static_cast<size_t>(bmp[24]) << 16) |
+      (static_cast<size_t>(bmp[25]) << 24);
   //read number of channels from BMP header
   if (bmp[28] != 24 && bmp[28] != 32) {
     errStream << "Image from the GMK file was " << bmp[28] << " bit while this reader "
         << "only supports 24 and 32 bit BMP images" << std::endl;
     return;
   }
-  unsigned numChannels = bmp[28] / 8;
+  const size_t numChannels = bmp[28] / 8;
+  if (numChannels == 0) {
+    errStream << "Invalid BMP bits-per-pixel value in GMK image"
+              << std::endl;
+    return;
+  }
 
   //The amount of scanline bytes is width of image times channels, with extra bytes added if needed
   //to make it a multiple of 4 bytes.
-  unsigned scanlineBytes = w * numChannels;
+  size_t scanlineBytes = w * numChannels;
   if (scanlineBytes % 4 != 0) scanlineBytes = (scanlineBytes / 4) * 4 + 4;
 
-  unsigned dataSize = scanlineBytes * h;
-  if (length < dataSize + pixeloffset) {
+  if (h != 0 && scanlineBytes > SIZE_MAX / h) {
+    errStream << "BMP image dimensions overflow the scanline size calculation"
+              << std::endl;
+    return;
+  }
+
+  const size_t dataSize = scanlineBytes * h;
+  if (pixeloffset > length || dataSize > length - pixeloffset) {
     errStream << "Image from the GMK file had a length '" << length << "' smaller than the estimated "
         << "size '" << (dataSize + pixeloffset) << "' based on the BMP header dimensions" << std::endl;
     return;
   }
+  
+  if (h != 0 && w > SIZE_MAX / h) {
+    errStream << "BMP image dimensions overflow image size calculation"
+              << std::endl;
+    return;
+  }
 
-  std::vector<unsigned char> rgba(w * h * 4);
+  const size_t pixelCount = w * h;
+  if (pixelCount > SIZE_MAX / 4) {
+    errStream << "BMP image dimensions overflow RGBA buffer size"
+              << std::endl;
+    return;
+  }
+
+  std::vector<unsigned char> rgba(pixelCount * 4);
 
   // get the bottom left pixel for transparency
   // NOTE: bmp is obviously upside down, so it's just the first pixel
@@ -191,16 +228,37 @@ class Decoder {
 
   void processTempFileFutures() {
     for (auto &tempFilePair : tempFileFuturesCreated) {
+      try {
+        tempFilePair.first.get();
+      } catch (const std::exception& ex) {
+        errStream << "Failed to write GMK temporary file '"
+                  << tempFilePair.second << "': "
+                  << ex.what() << std::endl;
+        continue;
+      }
+		
       tempFilePair.second.append(tempFilePair.second.u8string());
       tempFilesCreated.push_back(tempFilePair.second.u8string());
     }
   }
 
   void beginInflate() {
-    size_t limit = read4();
+  const int rawLength = read4();
+  if (rawLength < 0) {
+    failed = true
+    errStream << "Invalid negative GMK compressed section length: "
+              << rawLength << std::endl;
+    zlibBuffer.reset();
+    zlibPos = 0;
+    zlibSize = 0;
+    return;
+  }
+
+  size_t limit = static_cast<size_t>(rawLength);
     zlibStart = in.tellg();
     zlibBuffer = decompress(limit, 0);
     zlibPos = 0;
+    zlibSize = zlibBuffer ? limit : 0;
   }
 
   void endInflate() {
@@ -210,20 +268,41 @@ class Decoder {
   }
 
   void skip(size_t count) {
-    if (zlibBuffer)
+  if (zlibBuffer) {
+    if (zlibPos > zlibSize || count > zlibSize - zlibPos) {
+      failed = true;
+      return;
+    }
       zlibPos += count;
-    else
+  } else {
       in.seekg(count, std::ios_base::cur);
+    if (!in)
+      failed = true;
+  }      
   }
 
   int read() {
     int byte, pos = in.tellg();
     if (zlibBuffer) {
+    if (zlibPos >= zlibSize) {
+      failed = true;
+      return 0;
+    }
+    if (length > zlibSize - zlibPos) {
+      failed = true;
+      return;
+    }		
       pos = zlibStart + zlibPos;
       byte = static_cast<unsigned char>(zlibBuffer[zlibPos++]);
     } else {
       byte = in.get();
     }
+
+    if (byte == EOF) {
+      failed = true;
+      return 0;
+    }
+
     if (decodeTable) {
       return (decodeTable[byte] - pos) & 0xFF;
     }
@@ -235,17 +314,29 @@ class Decoder {
 
   int read2() {
     int one = read(), two = read();
-    return (one | (two << 8));
+    const uint32_t value =
+        static_cast<uint32_t>(one & 0xFF) |
+        (static_cast<uint32_t>(two & 0xFF) << 8);
+    return static_cast<int>(static_cast<int16_t>(value));
   }
 
   int read3() {
     int one = read(), two = read(), three = read();
-    return (one | (two << 8) | (three << 16));
+    const uint32_t value =
+        static_cast<uint32_t>(one & 0xFF) |
+        (static_cast<uint32_t>(two & 0xFF) << 8) |
+        (static_cast<uint32_t>(three & 0xFF) << 16);
+    return static_cast<int>(value);
   }
 
   int read4() {
     int one = read(), two = read(), three = read(), four = read();
-    return (one | (two << 8) | (three << 16) | (four << 24));
+    const uint32_t value =
+        static_cast<uint32_t>(one & 0xFF) |
+        (static_cast<uint32_t>(two & 0xFF) << 8) |
+        (static_cast<uint32_t>(three & 0xFF) << 16) |
+        (static_cast<uint32_t>(four & 0xFF) << 24);
+    return static_cast<int32_t>(value);
   }
 
   bool readBool() {
@@ -260,6 +351,10 @@ class Decoder {
       zlibPos += length;
     } else {
       in.read(bytes, length);
+      if (static_cast<size_t>(in.gcount()) != length) {
+        failed = true;
+        return;
+      }     
     }
     if (decodeTable) {
       for (size_t i = 0; i < length; i++) {
@@ -277,19 +372,29 @@ class Decoder {
   }
 
   std::string readStr() {
-    size_t length = read4();
-    std::unique_ptr<char[]> bytes = read(length);
-    return std::string(bytes.get(), length);
+    const int length = read4();
+    if (length < 0) {
+      failed = true;
+      errStream << "Invalid negative GMK string length: "
+                << length << std::endl;
+      return {};
+    }
+    std::unique_ptr<char[]> bytes = read(static_cast<size_t>(length));
+  if (failed || !bytes)
+      return {};
+    return std::string(bytes.get(), static_cast<size_t>(length));
   }
 
-  double readD() {
+    double readD() {
     union { char bytes[8]; double dbl; } data;
     read(data.bytes, 8);
     return data.dbl;
   }
 
-  std::unique_ptr<char[]> decompress(size_t &length, size_t off=0) {
+    std::unique_ptr<char[]> decompress(size_t &length, size_t off=0) {
     std::unique_ptr<char[]> src = read(length, off);
+    if (failed)
+      return nullptr;
 
     z_stream zs = {}; // zero-initialize
     if (inflateInit(&zs) != Z_OK) {
@@ -331,7 +436,14 @@ class Decoder {
   }
 
   void readData(const std::filesystem::path& write_fname, bool compressed=false) {
-    size_t length = read4();
+  const int rawLength = read4();
+  if (rawLength < 0) {
+    failed = true;
+    errStream << "Invalid negative GMK data length: "
+              << rawLength << std::endl;
+    return;
+  }
+  size_t length = static_cast<size_t>(rawLength);
     std::unique_ptr<char[]> bytes = compressed ? decompress(length) : read(length);
     using WriteTempDataFileManaged = void(*)(const std::filesystem::path& write_fname, std::unique_ptr<char[]>, size_t);
     if (bytes) threadTempFileWrite((WriteTempDataFileManaged)writeTempDataFile, write_fname, write_fname, std::move(bytes), length);
@@ -346,7 +458,14 @@ class Decoder {
   }
 
   void readZlibImage(const std::filesystem::path& write_fname, bool transparent) {
-    size_t length = read4();
+  const int rawLength = read4();
+  if (rawLength < 0) {
+    failed = true;
+    errStream << "Invalid negative GMK image length: "
+              << rawLength << std::endl;
+    return;
+  }
+  size_t length = static_cast<size_t>(rawLength);
     std::unique_ptr<char[]> bytes = decompress(length);
     if (bytes) threadTempFileWrite(writeTempBMPFile, write_fname, write_fname, std::move(bytes), length, transparent);
   }
@@ -390,9 +509,15 @@ class Decoder {
   std::istream &in;
   std::unique_ptr<char[]> zlibBuffer;
   int zlibPos, zlibStart;
+  size_t zlibSize = 0;
   std::unique_ptr<int[]> decodeTable;
+  bool failed = false;
   std::unordered_map<TypeCase, std::unordered_map<int, std::vector<std::string*> > > postponeds;
   std::vector<std::pair<std::future<void>, std::filesystem::path> > tempFileFuturesCreated;
+
+  bool failed() const {
+    return failed;
+  }
 
   std::unique_ptr<int[]> makeEncodeTable(int seed) {
     auto table = make_unique<int[]>(256);
@@ -425,6 +550,11 @@ class Decoder {
 
 void LoadSettingsIncludes(Decoder &dec) {
   int no = dec.read4();
+  if (no < 0) {
+    errStream << "Invalid negative GMK settings include count" << std::endl;
+    return;
+  }
+ 
   for (int i = 0; i < no; i++) {
     auto include = std::make_unique<Include>();
     dec.readStr(); // include filepath
@@ -669,6 +799,11 @@ std::unique_ptr<Sprite> LoadSprite(Decoder &dec, int ver, const std::string& nam
   sprite->set_origin_y(dec.read4());
 
   int nosub = dec.read4();
+  if (nosub < 0) {
+  errStream << "Invalid negative GMK sprite subimage count"
+            << std::endl;
+  return nullptr;
+}
   std::filesystem::path tempName = TempFileName(gmk_data);
   for (int i = 0; i < nosub; i++) {
     std::filesystem::path fName = tempName/(name + "_" + std::to_string(i) + ".png");
@@ -840,6 +975,11 @@ int LoadActions(Decoder &dec, std::string* code, std::string eventName) {
   }
 
   int noacts = dec.read4();
+  if (noacts < 0) {
+    errStream << "Invalid negative GMK action count"
+              << std::endl;
+    return 0;
+  } 
   std::vector<std::unique_ptr<Action>> actions;
   for (int k = 0; k < noacts; k++) {
     auto action = std::make_unique<Action>();
@@ -856,6 +996,11 @@ int LoadActions(Decoder &dec, std::string* code, std::string eventName) {
 
     int numofargs = dec.read4(); // number of library action's arguments
     int numofargkinds = dec.read4(); // number of library action's argument kinds
+    if (numofargs < 0 || numofargkinds < 0) {
+      errStream << "Invalid negative GMK action argument count"
+                << std::endl;
+      return 0;
+    }   
     auto argkinds = make_unique<int[]>(numofargkinds);
     for (int x = 0; x < numofargkinds; x++)
       argkinds[x] = dec.read4(); // argument x's kind
@@ -874,9 +1019,20 @@ int LoadActions(Decoder &dec, std::string* code, std::string eventName) {
     action->set_relative(dec.readBool());
 
     int actualnoargs = dec.read4();
+    if (actualnoargs < 0) {
+      errStream << "Invalid negative GMK actual argument count"
+                 << std::endl;
+      return 0;
+    }    
     for (int l = 0; l < actualnoargs; l++) {
       if (l >= numofargs) {
-        dec.skip(dec.read4());
+     const int skipSize = dec.read4();
+     if (skipSize < 0) {
+      errStream << "Invalid negative GMK action argument size"
+              << std::endl;
+      return 0;
+     } 
+     dec.skip(static_cast<size_t>(skipSize));
         continue;
       }
       auto argument = action->add_arguments();
@@ -900,7 +1056,16 @@ int LoadActions(Decoder &dec, std::string* code, std::string eventName) {
 
       const auto &mutator = mutatorMap.find(argument->kind());
       if (mutator != mutatorMap.end()) {
-        dec.postponeName(mutator->second.first(argument), std::stoi(strval), mutator->second.second);
+        try {
+          dec.postponeName(
+              mutator->second.first(argument),
+              std::stoi(strval),
+              mutator->second.second);
+        } catch (const std::exception& ex) {
+          errStream << "Invalid GMK resource reference '" << strval
+                    << "' in action argument: " << ex.what() << std::endl;
+          return 0;
+        }
       } else {
         argument->set_string(strval);
       }
@@ -1082,10 +1247,21 @@ int LoadIncludes(Decoder &dec) {
     dec.readStr(); // filename
     dec.readStr(); // filepath
     dec.readBool(); // isOriginal
-    include->set_size(dec.read4());
+    const int size = dec.read4();
+    if (size < 0) {
+      errStream << "Invalid negative GMK include size" << std::endl;
+      return 0;
+    }
+    include->set_size(size);
     include->set_store(dec.readBool());
     if (include->store()) { //store in editable?
-      std::unique_ptr<char[]> data = dec.read(dec.read4()); // data
+      const int dataSize = dec.read4();
+      if (dataSize < 0) {
+        errStream << "Invalid negative GMK include data size" << std::endl;
+        return 0;
+      }
+      std::unique_ptr<char[]> data = dec.read(
+          static_cast<size_t>(dataSize)); // data
     }
     include->set_export_action(static_cast<Include::ExportAction>(dec.read4()));
     include->set_export_directory(dec.readStr());
@@ -1160,6 +1336,12 @@ int LoadGroup(Decoder &dec, TypeMap &typeMap, GroupFactory groupFactory) {
   }
 
   int count = dec.read4();
+  if (count < 0) {
+    errStream << "Invalid negative resource count for GMK group '"
+              << type << "'" << std::endl;
+    return 0;
+  }
+  
   for (int i = 0; i < count; ++i) {
     if (groupVer >= 800) dec.beginInflate();
     if (!dec.readBool()) { // was deleted
@@ -1205,6 +1387,11 @@ void LoadTree(Decoder &dec, TypeMap &typeMap, TreeNode* root) {
   const std::string name = dec.readStr();
   const int children = dec.read4();
 
+  if (children < 0) {
+    errStream << "Invalid negative GMK tree child count" << std::endl;
+    return;
+  }
+
   TreeNode *node = root->mutable_folder()->add_children();
   node->set_name(name);
   if (status <= 2) {
@@ -1216,6 +1403,13 @@ void LoadTree(Decoder &dec, TypeMap &typeMap, TreeNode* root) {
     static const TypeCase RESOURCE_KIND[] = { TypeCase::TYPE_NOT_SET,TypeCase::kObject,TypeCase::kSprite,TypeCase::kSound,
       TypeCase::kRoom,TypeCase::TYPE_NOT_SET,TypeCase::kBackground,TypeCase::kScript,TypeCase::kPath,TypeCase::kFont,TypeCase::TYPE_NOT_SET,
       TypeCase::TYPE_NOT_SET,TypeCase::kTimeline,TypeCase::TYPE_NOT_SET,TypeCase::kShader };
+
+      constexpr int RESOURCE_KIND_COUNT =+          sizeof(RESOURCE_KIND) / sizeof(RESOURCE_KIND[0]);
+      if (kind < 0 || kind >= RESOURCE_KIND_COUNT) {
+        errStream << "Invalid GMK resource kind '" << kind
+                  << "' in project tree" << std::endl;
+        return;
+      }
 
     const TypeCase type = RESOURCE_KIND[kind];
 
@@ -1231,6 +1425,13 @@ void LoadTree(Decoder &dec, TypeMap &typeMap, TreeNode* root) {
       return;
     }
     auto &resMap = typeMapIt->second;
+    auto resIt = resMap.find(id);
+    if (resIt == resMap.end() || !resIt->second) {
+      node->mutable_unknown();
+      errStream << "No GMK resource with id '" << id
+                << "' for kind '" << kind << "'" << std::endl;
+      return;
+    }
 
     const google::protobuf::Descriptor *desc = node->GetDescriptor();
     const google::protobuf::Reflection *refl = node->GetReflection();
@@ -1239,7 +1440,7 @@ void LoadTree(Decoder &dec, TypeMap &typeMap, TreeNode* root) {
       errStream << "TreeNode protocol buffer does not have a field for GMK type '" << type << "'" << std::endl;
       return;
     }
-    refl->SetAllocatedMessage(node, resMap[id].release(), field);
+    refl->SetAllocatedMessage(node, resIt->second.release(), field);
   }
 }
 
@@ -1290,9 +1491,16 @@ std::unique_ptr<buffers::Project> GMKFileFormat::LoadProject(const fs::path& fNa
   if (ver == 701) {
     int s1 = dec.read4();
     int s2 = dec.read4();
+
+    if (s1 < 0 || s2 < 0) {
+      errStream << "Invalid GMK 701 header section size" << std::endl;
+      return nullptr;
+    }
+   
     dec.skip(s1 * 4);
     //since only the first byte of the game id isn't encrypted, we have to do some acrobatics here
     int seed = dec.read4();
+    
     dec.skip(s2 * 4);
     int b1 = dec.read();
     dec.setSeed(seed);
@@ -1347,7 +1555,8 @@ std::unique_ptr<buffers::Project> GMKFileFormat::LoadProject(const fs::path& fNa
   auto root = make_unique<TreeNode>();
   int rootnodes = (ver > 540) ? 12 : 11;
   while (rootnodes-- > 0) {
-    LoadTree(dec, typeMap, root.get());
+  if (!LoadTree(dec, typeMap, root.get()))
+    return nullptr;
   }
   
   // Handle postponed DnD conversion
