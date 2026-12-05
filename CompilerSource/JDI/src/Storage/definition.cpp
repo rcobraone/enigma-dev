@@ -24,6 +24,9 @@
 
 #include "definition.h"
 #include <iostream>
+#include <cstddef>
+#include <memory>
+#include <new>
 #include <cstdio>
 #include <typeinfo>
 #include <algorithm>
@@ -97,9 +100,17 @@ namespace jdi {
         ins.first->second->implementation = implementation;
       }
     }
-    else
-      ins.first->second = new definition_overload(name, parent, tp, rf, typeflags, flags | addflags);
-    
+    else {
+      try {
+        ins.first->second =
+            new definition_overload(name, parent, tp, rf,
+                                    typeflags, flags | addflags);
+      }
+      catch (...) {
+        overloads.erase(ins.first);
+        throw;
+      }
+    }
     return ins.first->second;
   }
   definition_overload *definition_function::overload(const full_type &ft, unsigned int addflags, error_handler *herr) {
@@ -221,7 +232,7 @@ namespace jdi {
     definition *res = definition_scope::find_local(sname);
     if (res) return res;
     for (vector<ancestor>::iterator ait = ancestors.begin(); ait != ancestors.end(); ++ait)
-      if ((res = ait->def->find_local(sname)))
+      if (ait->def && (res = ait->def->find_local(sname)))
         return res;
     return NULL;
   }
@@ -241,7 +252,13 @@ namespace jdi {
     must_be_class = true;
     pair<defmap::iterator, bool> insp = members.insert(defmap::value_type(sname, NULL));
     if (insp.second) {
-      insp.first->second = new definition_tempparam(sname, this);  
+      try {
+        insp.first->second = new definition_tempparam(sname, this);
+      }
+      catch (...) {
+        members.erase(insp.first);
+        throw;
+      } 
     }
     return insp.first->second;
   }
@@ -486,9 +503,24 @@ namespace jdi {
     return tmerit;
   }
   
-  bool spec_key::same_as(const spec_key &) {
-    // TODO: Implement
-    return false;
+
+  bool spec_key::same_as(const spec_key &other) {
+    if (ind_count != other.ind_count)
+      return false;
+
+    for (size_t i = 0; i < ind_count; ++i) {
+      const unsigned count = *arg_inds[i];
+
+      if (count != *other.arg_inds[i])
+        return false;
+
+      for (size_t j = 1; j <= count; ++j) {
+        if (arg_inds[i][j] != other.arg_inds[i][j])
+          return false;
+      }
+    }
+
+    return true;
   }
   
   /*spec_key::spec_key(const definition_template *small_kt, const arg_key &big_key) {
@@ -504,22 +536,42 @@ namespace jdi {
       }
     }
   }*/
-  spec_key::spec_key(size_t big_count, size_t small_count): arg_inds(new unsigned*[small_count]), ind_count(small_count)  {
+  spec_key::spec_key(size_t big_count, size_t small_count):
+      arg_inds(new unsigned*[small_count]()),
+      ind_count(small_count),
+      max_param(0) {
     ++big_count;
-    for (size_t i = 0; i < small_count; ++i)
-      *(arg_inds[i] = new unsigned[big_count]) = 0;
+    try {
+      for (size_t i = 0; i < small_count; ++i) {
+        arg_inds[i] = new unsigned[big_count]();
+      }
+    }
+    catch (...) {
+      for (size_t i = 0; i < small_count; ++i)
+        delete[] arg_inds[i];
+      delete[] arg_inds;
+      throw;
+    }
   }
   
-  spec_key::spec_key(const spec_key &k, bool) {
-    arg_inds = new unsigned*[k.ind_count];
-    for (size_t i = 0; i < k.ind_count; ++i) {
-      unsigned nc = *k.arg_inds[i];
-      arg_inds[i] = new unsigned[nc + 1];
-      for (size_t j = 0; j <= nc; ++j)
-        arg_inds[i][j] = k.arg_inds[i][j]; 
+  spec_key::spec_key(const spec_key &k, bool):
+      arg_inds(new unsigned*[k.ind_count]()),
+      ind_count(k.ind_count),
+      max_param(k.max_param) {
+    try {
+      for (size_t i = 0; i < ind_count; ++i) {
+        const unsigned nc = *k.arg_inds[i];
+        arg_inds[i] = new unsigned[nc + 1];
+        for (size_t j = 0; j <= nc; ++j)
+          arg_inds[i][j] = k.arg_inds[i][j];
+      }
     }
-    max_param = k.max_param;
-    ind_count = k.ind_count;
+    catch (...) {
+      for (size_t i = 0; i < ind_count; ++i)
+        delete[] arg_inds[i];
+      delete[] arg_inds;
+      throw;
+    }
   }
   
   spec_key::~spec_key() {
@@ -545,7 +597,8 @@ namespace jdi {
   
   decpair definition_scope::declare(string n, definition* def) {
     inspair insp = members.insert(entry(n,def));
-    if (!(def && (def->flags & (DEF_CLASS | DEF_ENUM | DEF_UNION))))
+    if (insp.second &&
+        !(def && (def->flags & (DEF_CLASS | DEF_ENUM | DEF_UNION))))
       dec_order.push_back(new dec_order_defiter(insp.first));
     return decpair(&insp.first->second, insp.second);
   }
@@ -565,8 +618,7 @@ namespace jdi {
   value definition_class::size_of(const error_context &errc) {
     value sz = 0L;
     for (defiter it = members.begin(); it != members.end(); ++it)
-      if (not(it->second->flags & DEF_TYPENAME))
-      if (it->second && !(it->second->flags & DEF_TYPENAME))
+        if (it->second && !(it->second->flags & DEF_TYPENAME))
       {
         value as = it->second->size_of(errc);
         if (as.type == VT_INTEGER && as) // TODO: FIXME: This entire size thing is beans; an alignof() is needed.
@@ -603,8 +655,7 @@ namespace jdi {
   value definition_scope::size_of(const error_context &errc) {
     size_t sz = 0;
     for (defiter it = members.begin(); it != members.end(); ++it)
-      if (not(it->second->flags & DEF_TYPENAME)) {
-	  if (it->second && !(it->second->flags & DEF_TYPENAME)) {  
+        if (it->second && !(it->second->flags & DEF_TYPENAME)) { 
         value szadd = it->second->size_of(errc);
         if (szadd.type == VT_INTEGER)
           sz += (long)szadd;
@@ -624,7 +675,7 @@ namespace jdi {
   value definition_union::size_of(const error_context &errc) {
     size_t sz = 0;
     for (defiter it = members.begin(); it != members.end(); ++it)
-      if (not(it->second->flags & DEF_TYPENAME))
+      if (it->second && !(it->second->flags & DEF_TYPENAME))
         sz = max((long)sz, (long)it->second->size_of(errc));
     return (long)sz;
   }
@@ -657,7 +708,8 @@ namespace jdi {
       res += ": ";
       for (vector<ancestor>::const_iterator it = ancestors.begin(); it != ancestors.end(); ++it) {
         res += ((it->protection == DEF_PRIVATE)? "private " : (it->protection == DEF_PROTECTED)? "protected " : "public ");
-        res += it->def->name + " ";
+        res += it->def ? it->def->name : "<null>";
+        res += " ";
       }
     }
     if (levels and not(flags & DEF_INCOMPLETE))
@@ -818,6 +870,7 @@ namespace jdi {
 
 #ifdef CUSTOM_MEMORY_MANAGEMENT
 struct memblock {
+  alignas(std::max_align_t)
   char data[sizeof(jdi::definition) << 7];
   char *atpt;
   memblock *next;
@@ -827,18 +880,41 @@ struct memblock {
 } first, *atmem = &first;
 
 void *memblock::getnew(size_t sz) {
-  char *np = atmem->atpt + sz;
-  if (np < (char*)&atmem->atpt) {
-    char *res = atmem->atpt;
-    atmem->atpt = np;
-    return res;
+  if (sz > sizeof(data))
+    throw std::bad_alloc();
+
+  const size_t used =
+      static_cast<size_t>(atmem->atpt - atmem->data);
+
+  const size_t available = sizeof(atmem->data) - used;
+
+  void *candidate = atmem->atpt;
+  size_t space = available;
+
+  if (std::align(
+          alignof(std::max_align_t),
+          sz,
+          candidate,
+          space)) {
+
+    char *result = static_cast<char*>(candidate);
+    atmem->atpt = result + sz;
+
+    return result;
   }
-  atmem = atmem->next = new memblock();
+
+  memblock* next_block = new memblock();
+  atmem->next = next_block;
+  atmem = next_block;
+
   return getnew(sz);
 }
 
 void *jdi::definition::operator new(size_t sz) {
   return atmem->getnew(sz);
 }
+
+// Individual definitions are allocated from the shared arena.
+// Memory is released when the arena is destroyed.
 void jdi::definition::operator delete(void*) {}
 #endif
