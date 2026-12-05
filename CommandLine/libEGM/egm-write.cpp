@@ -255,7 +255,8 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
     yaml << YAML::Key << "Format" << layer.format;
     yaml << YAML::Key << "Data" << YAML::Literal << layer.data;
     yaml << YAML::EndMap;
-    WriteRoomSnowflakes(egm_root, dir, yaml, &layer);
+    if (!WriteRoomSnowflakes(egm_root, dir, yaml, &layer))
+      return false;
   }
   yaml << YAML::EndSeq;
 
@@ -266,7 +267,8 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
     yaml << YAML::Key << "Format" << layer.format;
     yaml << YAML::Key << "Data" << YAML::Literal << layer.data;
     yaml << YAML::EndMap;
-    WriteRoomSnowflakes(egm_root, dir, yaml, &layer);
+    if (!WriteRoomSnowflakes(egm_root, dir, yaml, &layer))
+      return false;
   }
   yaml << YAML::EndSeq;
 
@@ -290,6 +292,11 @@ bool WriteTimeline(const fs::path &/*egm_root*/, const fs::path &dir,
   for (auto &m : timeline.moments()) {
     string edlFile = dir.string() + "/step[" + std::to_string(m.step()) + "].edl";
     std::ofstream fout{edlFile};
+    if (!fout) {
+      errStream << "Failed to open timeline moment "
+                << edlFile << " for write" << std::endl;
+      return false;
+    }    
     fout << m.code();
   }
 
@@ -308,7 +315,8 @@ bool EGMFileFormat::WriteObject(const fs::path &egm_root, const fs::path &dir,
   if (!egm_internal::WriteYaml(egm_root, dir, &cleaned))
     return false;
 
-  WriteObjectEvents(dir, events, _event_data);
+  if (!WriteObjectEvents(dir, events, _event_data))
+    return false;
 
   return true;
 }
@@ -339,9 +347,10 @@ bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
     return egm_internal::WriteTimeline(egm_root, newDir + ".tln", res->timeline());
    default:
     errStream << "Error: Unsupported Resource Type: " << dir << std::endl;
+    return false;
   }
 
-  return true;
+  return false;
 }
 
 namespace {
@@ -424,17 +433,31 @@ bool EGMFileFormat::WriteNode(buffers::TreeNode* folder, string dir,
       }
 
       if (child->has_folder()) {
-        if (!CreateDirectory(dir + "/" + child->name()))
+        const fs::path childDir = fs::path(dir) / child->name();
+        if (!IsPathInside(childDir, egm_root)) {
+          errStream << "Error: resource folder escapes EGM root: "
+                    << child->name() << std::endl;
+          return false;
+        }
+
+        if (!CreateDirectory(childDir))
           return false;
 
-        string lastDir = dir;
-        string newDir = dir + child->name() + "/";
+        string newDir = childDir.string() + "/";
 
         if (!WriteNode(child, newDir, egm_root, tree))
           return false;
       }
-      else if (!WriteRes(child, dir, egm_root))
-        return false;
+      else {
+        const fs::path resourcePath = fs::path(dir) / child->name();
+        if (!IsPathInside(resourcePath, egm_root)) {
+          errStream << "Error: resource path escapes EGM root: "
+                    << child->name() << std::endl;
+          return false;
+        }
+        if (!WriteRes(child, dir, egm_root))
+          return false;
+      }
     }
 
     tree << YAML::EndSeq;
@@ -449,6 +472,9 @@ static const std::string EGM_VERSION = "2.0.0";
 
 bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const {
   std::string fName = fPath.u8string();
+  
+  if (fName.empty())
+    return false;
 
   if (fName.back() != '/')
     fName += '/';
@@ -474,11 +500,28 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
   }
 
   std::fstream bin(fName + "/protobuf.bin", std::ios::out | std::ios::trunc | std::ios::binary);
-  project->SerializeToOstream(&bin);
+  if (!bin) {
+    errStream << "Failed to open protobuf backup file "
+              << fName + "/protobuf.bin" << " for write!" << std::endl;
+    return false;
+  }
+
+  if (!project->SerializeToOstream(&bin)) {
+    errStream << "Failed to write protobuf backup file "
+              << fName + "/protobuf.bin" << "!" << std::endl;
+    return false;
+  }
 
   YAML::Emitter tree;
 
-  fs::path abs_root = fs::canonical(fs::absolute(fName));
+  std::error_code ec;
+  fs::path abs_root = fs::canonical(fs::absolute(fName), ec);
+  if (ec) {
+    errStream << "Failed to resolve EGM root "
+              << fName << ": " << ec.message() << std::endl;
+    return false;
+  }
+
   bool success = WriteNode(project->mutable_game()->mutable_root(), fName, abs_root, tree);
 
   if (!success) return false;
