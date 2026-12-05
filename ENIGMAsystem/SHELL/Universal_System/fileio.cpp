@@ -420,9 +420,32 @@ return static_cast<size_t>(offset);
 // Moves the current position of the file to the indicated position. To append to a file move the position to the size of the file before writing.
 void file_bin_seek(int fileid, size_t pos) {
   if (!enigma::valid_file_handle(fileid)) return;	
-  enigma::files.get(fileid).fs.seekg(pos);
-  enigma::files.get(fileid).fs.seekp(pos);
-  try_io_and_print(enigma::files.get(fileid))
+
+  auto& f = enigma::files.get(fileid);
+  auto& fs = f.fs;
+
+  if (!fs.is_open()) return;
+
+  if (pos > static_cast<size_t>(
+          std::numeric_limits<std::streamoff>::max())) {
+    return;
+  }
+
+  const std::streamoff offset =
+      static_cast<std::streamoff>(pos);
+
+  const bool can_read =
+      (f.mode & std::ios_base::in) != 0;
+  const bool can_write =
+      (f.mode & std::ios_base::out) != 0;
+
+  if (can_read)
+    fs.seekg(offset, std::ios_base::beg);
+
+  if (can_write)
+    fs.seekp(offset, std::ios_base::beg);
+
+  try_io_and_print(f)
 }
 
 // Writes a byte of data to the file with the given file id.
