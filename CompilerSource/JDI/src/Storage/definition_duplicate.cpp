@@ -126,7 +126,7 @@ namespace jdi {
         member = dv;
       }
       
-      res->constants.push_back(const_pair(dv, dup(c->ast)));
+      res->constants.push_back(const_pair(member, dup(c->ast)));
     }
     return res;
   }
@@ -184,7 +184,7 @@ namespace jdi {
         continue;
 
       definition_template *new_spec_temp = NULL;
-      if ((*it)->spec_temp)
+      if ((*it)->new_spec_temp)
         new_spec_temp = (definition_template*)(*it)->new_spec_temp->duplicate(n);
 
       res->specializations.push_back(
@@ -294,11 +294,11 @@ namespace jdi {
     for (orditer it = dec_order.begin(); it != dec_order.end(); ) {
       definition *def = (*it)->def();
       remap_set::const_iterator ex = n.find(def);
-      if (ex != n.end())
+      if (ex != n.end()) {
         delete *it;      
-        it = dec_order.erase(it);
         *it = new dec_order_generic(ex->second);
-      else {
+        ++it;
+      } else {
         def->remap(n, errc);
         ++it;
       }        
