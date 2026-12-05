@@ -81,6 +81,7 @@ void array_copy(var& dest, size_t dest_index, const var& src, size_t src_index, 
            src[static_cast<int>(src_index + i)];
      }
    }
+    return;   
   }
    for (size_t i = 0; i < length; ++i) { 
    dest[static_cast<int>(dest_index + i)] =
