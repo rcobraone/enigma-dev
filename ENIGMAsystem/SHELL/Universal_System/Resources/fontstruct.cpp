@@ -295,10 +295,16 @@ bool font_replace(int ind, string name, int size, bool bold, bool italic, uint32
 
 bool font_replace_sprite(int ind, int spr, uint32_t first, bool prop, int sep)
 {
+  if (!sprite_fonts.exists(ind) || !sprites.exists(spr))
+    return false;
+	
   enigma::Sprite& sspr = enigma::sprites.get(spr);
 
-  unsigned char gcount = sspr.SubimageCount();
+  const auto gcount = sspr.SubimageCount();
   if (gcount == 0)
+    return false;
+    
+  if (gcount > std::numeric_limits<uint32_t>::max())
     return false;
   
   enigma::SpriteFont *fnt = &sprite_fonts[ind];
@@ -313,13 +319,22 @@ bool font_replace_sprite(int ind, int spr, uint32_t first, bool prop, int sep)
 
 int font_add_sprite(int spr, uint32_t first, bool prop, int sep)
 {
+  if (!sprites.exists(spr))
+    return -1;
+	
   enigma::Sprite& sspr = enigma::sprites.get(spr);
 
-  unsigned char gcount = sspr.SubimageCount();
+  const auto gcount = sspr.SubimageCount();
   if (gcount == 0)
     return -1;
+    
+  if (gcount > std::numeric_limits<uint32_t>::max())
+    return -1;   
   
   int id = enigma::font_new(first, gcount);
+  if (id < 0)
+    return -1;
+  
   enigma::SpriteFont* font = &sprite_fonts[id];
   if (!enigma::font_pack(font, spr, gcount, prop, sep)) {
     sprite_fonts.destroy(id);
