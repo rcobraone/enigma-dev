@@ -225,7 +225,12 @@ void buffer_delete(int buffer) {
 }
 
 bool buffer_exists(int buffer) {
-  return (buffer >= 0 && (size_t)buffer < enigma::buffers.size() && enigma::buffers[buffer] != nullptr);
+  if (buffer < 0)
+    return false;
+
+  const size_t index = static_cast<size_t>(buffer);
+  return index < enigma::buffers.size() &&
+         enigma::buffers[index] != nullptr;
 }
 
 void buffer_copy(int src_buffer, unsigned src_offset, unsigned size,
@@ -872,6 +877,7 @@ void buffer_get_surface(int buffer, int surface, int mode, unsigned offset, int 
   if (binbuff->alignment != 1) {
     DEBUG_MESSAGE("buffer_get_surface requires alignment 1!",
                   MESSAGE_TYPE::M_WARNING);
+   return;          
   }
 
   const size_t w = static_cast<size_t>(width);
@@ -1081,6 +1087,7 @@ unsigned buffer_sizeof(int type) {
 }
 
 int buffer_tell(int buffer) {
+  get_bufferr(binbuff, buffer, -1);
 
   const unsigned position = binbuff->position;
   const unsigned max_position =
@@ -1329,9 +1336,15 @@ void buffer_poke(int buffer, unsigned offset, int type, variant value) {
         break;
     }
   } else {
-    const std::vector<unsigned char> data =
-        enigma::valToBytes(value, type_size);
-
+    std::vector<unsigned char> data;
+    try {
+      data = enigma::valToBytes(value, type_size);
+    } catch (const std::bad_alloc&) {
+      return;
+    } catch (const std::length_error&) {
+      return;
+    }
+    
     for (const unsigned char byte : data) {
       if (!write_byte(byte))
         break;
