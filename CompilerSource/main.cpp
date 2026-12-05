@@ -100,6 +100,8 @@ DLLEXPORT const char* libInit_path(EnigmaCallbacks* ecs, const char* enigma_path
   
   if (ecs)
   {
+    ide_execute = ecs->ide_execute;
+    ide_compress_data = ecs->ide_compress_data;	  
     cout << "Linking up to IDE" << endl;
     ide_dia_open     = ecs->dia_open;
     ide_dia_add      = ecs->dia_add;
@@ -154,7 +156,8 @@ DLLEXPORT void libFree() {
   jdi::clean_up();
 
   // Do not retain callbacks after compiler shutdown.
-  ide_dia_open = nullptr;+  ide_dia_add = nullptr;
+  ide_dia_open = nullptr;
+  ide_dia_add = nullptr;
   ide_dia_clear = nullptr;
   ide_dia_progress = nullptr;
   ide_dia_progress_text = nullptr;
@@ -240,7 +243,7 @@ DLLEXPORT syntax_error *syntaxCheck(int script_count, const char* *script_names,
   
   if (ide_passback_error.absolute_index < -1 ||
       (ide_passback_error.absolute_index >= 0 &&
-    static_cast<size_t>(ide_passback_error.absolute_index) > code_length) {
+    static_cast<size_t>(ide_passback_error.absolute_index) > code_length)) {
     ide_passback_error.set(
         0, 0, -1,
         "Parser returned an invalid source position"
