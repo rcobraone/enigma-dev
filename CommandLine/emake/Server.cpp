@@ -13,8 +13,14 @@
 #include <grpc++/server_context.h>
 
 #include <filesystem>
+#include <iostream>
+#include <chrono>
 #include <memory>
 #include <future>
+#include <atomic>
+#include <mutex>
+#include <sstream>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -23,22 +29,28 @@ using namespace grpc;
 using namespace buffers;
 
 std::promise<void> exit_requested;
+std::atomic_bool teardown_requested{false};
 
 class CompilerServiceImpl final : public Compiler::Service {
   public:
   explicit CompilerServiceImpl(EnigmaPlugin& plugin, OptionsParser& options, CallBack &ecb):
     plugin(plugin), options(options), ecb(ecb) {}
 
-  Status CompileBuffer(ServerContext* /*context*/, const CompileRequest* request, ServerWriter<CompileReply>* writer) override {
+  Status CompileBuffer(ServerContext* context, const CompileRequest* request, ServerWriter<CompileReply>* writer) override {
+    std::unique_lock<std::mutex> compile_lock(compile_mutex);
+	  
     // use lambda capture to contain compile logic
     auto fnc = [&] {
       plugin.BuildGame(request->game(), emode_run, request->name().c_str());
     };
     // asynchronously launch the compile request
-    std::future<void> future = std::async(fnc);
+    std::future<void> future = std::async(std::launch::async, fnc);
 
     // provide compile feedback to the client
     while (future.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      if (context->IsCancelled())
+        return Status::CANCELLED;
+		
       CompileReply reply;
 
       ecb.ProcessOutput();
@@ -55,7 +67,18 @@ class CompilerServiceImpl final : public Compiler::Service {
         reply.add_message()->CopyFrom(nxt);
       }
 
-      writer->Write(reply);
+      if (!writer->Write(reply))
+       break;
+       
+       std::this_thread::sleep_for(std::chrono::milliseconds(10));      
+        return Status::CANCELLED;
+    }
+    try {
+      future.get();
+    } catch (const std::exception& e) {
+      return Status(StatusCode::INTERNAL, e.what());
+    } catch (...) {
+      return Status(StatusCode::INTERNAL, "Unknown compilation error");
     }
 
     return Status::OK;
@@ -64,6 +87,9 @@ class CompilerServiceImpl final : public Compiler::Service {
   Status GetResources(ServerContext* /*context*/, const Empty* /*request*/, ServerWriter<Resource>* writer) override {
     const char* raw = plugin.FirstResource();
     while (!plugin.ResourcesAtEnd()) {
+      if (context->IsCancelled())
+        return Status::CANCELLED;
+		
       Resource resource;
 
       resource.set_name(raw);
@@ -87,28 +113,45 @@ class CompilerServiceImpl final : public Compiler::Service {
         resource.set_is_end(true);
       }
 
-      writer->Write(resource);
+      if (!writer->Write(resource))
+        break;
+        return Status::CANCELLED;
     }
 
     return Status::OK;
   }
 
-  Status GetSystems(ServerContext* /*context*/, const Empty* /*request*/, ServerWriter<SystemType>* writer) override {
+  Status GetSystems(ServerContext* context, const Empty* /*request*/, ServerWriter<SystemType>* writer) override {
     auto _api = this->options.GetAPI();
 
     for (auto systems : _api) {
+      if (context->IsCancelled())
+        return Status::CANCELLED;
+		
       SystemType system;
 
       system.set_name(systems.first);
 
       for (auto&& subsystem : systems.second) {
-        SystemInfo* subInfo = system.add_subsystems();
 
         std::ifstream ifabout(subsystem, std::ios_base::in);
         if (!ifabout.is_open()) continue;
 
-        ey_data about = parse_eyaml(ifabout, subsystem);
-
+        ey_data about;
+        try {
+          about = parse_eyaml(ifabout, subsystem);
+        } catch (const std::exception& e) {
+          return Status(
+              StatusCode::INTERNAL,
+              "Failed to parse descriptor \"" + subsystem + "\": " + e.what());
+        } catch (...) {
+          return Status(
+              StatusCode::INTERNAL,
+              "Failed to parse descriptor \"" + subsystem + "\".");
+        }
+        
+        SystemInfo* subInfo = system.add_subsystems();
+        
         std::string name = about.get("name");
         std::string id = about.get("identifier");
         std::string desc = about.get("description");
@@ -133,7 +176,7 @@ class CompilerServiceImpl final : public Compiler::Service {
           std::stringstream ss(repsStr);
           std::string token;
           while (ss >> token) {
-            if (token.back() == ',') token.pop_back();
+            if (!token.empty() && token.back() == ',') token.pop_back();
             subInfo->add_represents(token);
           }
         }
@@ -144,7 +187,7 @@ class CompilerServiceImpl final : public Compiler::Service {
           std::stringstream ss(depsStr);
           std::string token;
           while (ss >> token) {
-            if (token.back() == ',') token.pop_back();
+            if (!token.empty() && token.back() == ',') token.pop_back();
             subInfo->add_depends(token);
           }
         }
@@ -156,7 +199,9 @@ class CompilerServiceImpl final : public Compiler::Service {
         subInfo->set_target(target);
       }
 
-      writer->Write(system);
+      if (!writer->Write(system))
+        break;
+        return Status::CANCELLED;
     }
 
     return Status::OK;
@@ -164,6 +209,9 @@ class CompilerServiceImpl final : public Compiler::Service {
 
   SyntaxError GetSyntaxError(syntax_error* err) {
     SyntaxError error;
+    if (err == nullptr)
+      return error;
+   
     error.set_message(err->err_str);
     error.set_line(err->line);
     error.set_position(err->position);
@@ -193,7 +241,8 @@ class CompilerServiceImpl final : public Compiler::Service {
   }
 
   Status Teardown(ServerContext*, const ::buffers::Empty*, ::buffers::Empty*) override {
-    exit_requested.set_value();
+    if (!teardown_requested.exchange(true))
+      exit_requested.set_value();
     return Status::OK;
   }
 
@@ -201,6 +250,7 @@ class CompilerServiceImpl final : public Compiler::Service {
   EnigmaPlugin& plugin;
   OptionsParser& options;
   CallBack &ecb;
+  std::mutex compile_mutex;
 };
 
 int RunServer(const std::string& address, EnigmaPlugin& plugin, OptionsParser &options, CallBack &ecb) {
@@ -210,6 +260,12 @@ int RunServer(const std::string& address, EnigmaPlugin& plugin, OptionsParser &o
   builder.AddListeningPort(address, grpc::InsecureServerCredentials());
   builder.RegisterService(&service);
   std::unique_ptr<Server> server(builder.BuildAndStart());
+
+  if (!server) {
+    std::cerr << "Failed to start server on "
+              << address << std::endl;
+    return OPTIONS_ERROR;
+  } 
   std::cout << "Server listening on " << address << std::endl;
 
   auto serveFn = [&]() {
