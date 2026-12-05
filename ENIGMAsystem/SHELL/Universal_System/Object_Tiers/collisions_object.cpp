@@ -124,7 +124,7 @@ namespace enigma
             (mask_index >= 0 ? sprite_get_bbox_top_relative(mask_index)*image_yscale : (sprite_index >= 0 ? sprite_get_bbox_top_relative(sprite_index)*image_yscale : 0)) :
             (mask_index >= 0 ? (sprite_get_bbox_bottom_relative(mask_index) + 1)*image_yscale - 1 : (sprite_index >= 0 ? (sprite_get_bbox_bottom_relative(sprite_index) + 1)*image_yscale - 1: 0));
 
-        return cos(arad)*h -sin(arad)*w + y + .5;
+        return bbox_to_int(cos(arad)*h - sin(arad)*w + y + .5);
     }
 
     int object_collisions::$bbox_bottom() const
@@ -144,7 +144,7 @@ namespace enigma
             (mask_index >= 0 ? (sprite_get_bbox_bottom_relative(mask_index) + 1)*image_yscale - 1 : (sprite_index >= 0 ? (sprite_get_bbox_bottom_relative(sprite_index) + 1)*image_yscale - 1: 0)) :
             (mask_index >= 0 ? sprite_get_bbox_top_relative(mask_index)*image_yscale : (sprite_index >= 0 ? sprite_get_bbox_top_relative(sprite_index)*image_yscale : 0));
 
-        return cos(arad)*h - sin(arad)*w + y + .5;
+        return bbox_to_int(cos(arad)*h - sin(arad)*w + y + .5);
     }
 
     const BoundingBox object_collisions::$bbox_relative() const
