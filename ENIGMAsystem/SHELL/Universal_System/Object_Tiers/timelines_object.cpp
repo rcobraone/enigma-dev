@@ -61,7 +61,7 @@ namespace enigma
       //We now advance the timeline_position by timeline_speed, saving event information on the way.
       while (remaining!=0) {
         //Landing *exactly* on the next moment will actually trigger it *next* turn.
-        if (next==timeline_moments_maps[timeline_index].end() || timeline_position+remaining<=next->first) {
+        if (next==timeline_moments_maps[active_timeline].end() || timeline_position+remaining<=next->first) {
            timeline_position += remaining;
            break;
         }
@@ -77,8 +77,7 @@ namespace enigma
       //The algorithm proceeds as in FWD, but with rev_iterators (so it's hard to share code).
       while (remaining!=0) {
         //Landing *exactly* on the next moment will actually trigger it *next* turn.
-        if (next==timeline_moments_maps[timeline_index].rend() || timeline_position+remaining>=next->first) {
-           timeline_position += remaining;
+        if (next==timeline_moments_maps[active_timeline].rend() || timeline_position+remaining>=next->first) {
            break;
         }
         remaining += timeline_position - next->first;
