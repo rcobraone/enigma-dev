@@ -55,6 +55,8 @@ kvm_t *kd = nullptr;
 inline char* scopy(string& str)
 {
   char *np = (char*)malloc(str.length()+1);
+  if (!np)
+    return nullptr; 
   memcpy(np,str.c_str(),str.length()+1);
   return np;
 }
@@ -154,7 +156,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         if (pcur.empty())
           continue;
 
-        if (!redirchr and !qued and
+        if (!pcur.empty() && !redirchr && !qued &&
         (  ((pcur[0] == '>' or pcur.substr(0,2) == "1>") and (redirchr = 1))
         or ((pcur.substr(0,2) == "2>") and (redirchr = 2))
         or ((pcur.substr(0,2) == "&>") and (redirchr = 3))
@@ -218,9 +220,9 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           if (!StartupInfo.hStdOutput or StartupInfo.hStdOutput == INVALID_HANDLE_VALUE or !StartupInfo.hStdError or StartupInfo.hStdError == INVALID_HANDLE_VALUE)
           {
             HANDLE conout = CreateFile("CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, FALSE, OPEN_EXISTING, 0, NULL);
-              if (!conout || conout == INVALID_HANDLE_VALUE) { cerr << "CreateFile(CONIN$) failed (Error" << (int)GetLastError() << ")" << std::endl; }
+              if (conout == INVALID_HANDLE_VALUE) { cerr << "CreateFile(CONOUT$) failed (Error " << (int)GetLastError() << ")" << std::endl; }
 
-            if (!StartupInfo.hStdOutput or StartupInfo.hStdOutput == INVALID_HANDLE_VALUE)  StartupInfo.hStdInput = conout;
+            if (!StartupInfo.hStdOutput or StartupInfo.hStdOutput == INVALID_HANDLE_VALUE)  StartupInfo.hStdOutput = conout;
             if (!StartupInfo.hStdError  or StartupInfo.hStdError  == INVALID_HANDLE_VALUE)  StartupInfo.hStdError = conout;
           }
         }
@@ -263,7 +265,6 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         GetExitCodeProcess(ProcessInformation.hProcess, &result);
         CloseHandle(ProcessInformation.hProcess);
         CloseHandle(ProcessInformation.hThread);
-        CloseHandle(handleout);
         if (handleout != INVALID_HANDLE_VALUE)
           CloseHandle(handleout);
         if (handleerr != INVALID_HANDLE_VALUE &&
@@ -271,7 +272,6 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           CloseHandle(handleerr);
       }
       else {
-        CloseHandle(handleout);
         if (handleout != INVALID_HANDLE_VALUE)
           CloseHandle(handleout);
         if (handleerr != INVALID_HANDLE_VALUE &&
@@ -308,7 +308,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
     #include <sys/types.h>
 
     extern char **environ;
-    const mode_t laxpermissions = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
+    const mode_t laxpermissions = S_IRUSR | S_IWUSR;
 
 #if CURRENT_PLATFORM_ID == OS_MACOSX
     #include <libproc.h>
@@ -387,40 +387,65 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
     }
 #elif CURRENT_PLATFORM_ID == OS_LINUX
     void WaitForAllChildrenToDie(pid_t pid, int *status) {
-      waitpid(pid, status, __WALL);
+      int child_status = 0;
+      while (true) {
+        const pid_t result = waitpid(pid, &child_status, __WALL);
+        if (result > 0)
+          continue;
+        if (result == -1 && errno == EINTR)
+          continue;
+        if (result == -1 && errno == ECHILD)
+          break;
+        break;
+      }
     }
 #endif
 
     void path_coerce(string &ename)
-    {
-      char* a = getenv("PATH");
-      if (!a)
+{
+    if (ename.empty())
         return;
-     
-      size_t len = strlen(a) + 1;
-      char* b = (char*)malloc(len);
-      if (!b)
-        return;
-      
-      memcpy(b,a,len);
-      a = b;
 
-      struct stat st;
-      const char delim[] = ":";
-      char *c = strtok(b, delim);
-      while(c)
-      {
-        string fn = string(c) + "/" + ename;
-        if (!stat(fn.c_str(), &st))
-        {
-          ename = fn;
-          break;
+    // A path containing a slash is not searched through PATH.
+    if (ename.find('/') != string::npos)
+        return;
+
+    const char* path_env = getenv("PATH");
+    if (!path_env)
+        return;
+
+    const string path(path_env);
+    size_t start = 0;
+
+    while (start <= path.size()) {
+        const size_t end = path.find(':', start);
+
+        const string directory =
+            path.substr(start, end == string::npos
+                                   ? string::npos
+                                   : end - start);
+
+        // Empty PATH entries represent the current directory.
+        // Do not search the current directory implicitly.
+        if (!directory.empty()) {
+            const string candidate = directory + "/" + ename;
+            struct stat st;
+
+            if (stat(candidate.c_str(), &st) == 0 &&
+                S_ISREG(st.st_mode) &&
+                access(candidate.c_str(), X_OK) == 0) {
+                ename = candidate;
+                return;
+            }
         }
-        c = strtok(NULL, delim);
-      }
 
-      free(a);
+        if (end == string::npos)
+            break;
+
+        start = end + 1;
+
     }
+}
 
     int e_exec(const char* fcmd, const char* *Cenviron)
     {
@@ -440,7 +465,9 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       if (!argv)
         return -1;
 
-      argv[0] = (char*)ename.c_str(); argc = 1;
+      argv[0] = (char*)ename.c_str();
+      argc = 1;
+      argv[argc] = NULL;
 
       while (fcmd[pos])
       {
@@ -465,6 +492,13 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         else
         {
           char *np = scopy(pcur);
+          if (!np)
+          {
+            for (int i = 1; i < argc; ++i)
+              free(argv[i]);
+            free(argv);
+            return -1;
+          }          
           if (argc >= argcmax)
           {
             argcmax += 16;
@@ -480,6 +514,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
             argv = new_argv;
           }
           argv[argc++] = np;
+          argv[argc] = NULL;
         }
       }
 
@@ -511,7 +546,14 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         // Background process groups get SIGTTIN if
         // reading from the terminal.
         int infd = open("/dev/null", O_RDONLY);
-        dup2(infd, STDIN_FILENO);
+        if (infd == -1)
+          _exit(127);
+        if (dup2(infd, STDIN_FILENO) == -1) {
+          close(infd);
+          _exit(127);
+        }
+        if (infd != STDIN_FILENO)
+          close(infd);
 
         // Redirect STDOUT
         if (redirout == "") {
@@ -560,17 +602,41 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         execve(ename.c_str(), (char*const*)argv, (char*const*)usenviron);
         _exit(127);
       }
+      bool process_finished = false;
+      bool stop_sent = false;
 
-      while (!waitpid(fk,&result,build_enable_stop?WNOHANG:0)) {
-        if (build_stopping) {
-          kill(-fk,SIGINT); // send CTRL+C to process group
-          // wait for entire process group to signal,
-          // important for GNU make to stop outputting
-          // before run buttons are enabled again
-          WaitForAllChildrenToDie(-fk, &result);
-          break;
+      while (!process_finished) {
+        const pid_t wait_result =
+            waitpid(fk, &result, build_enable_stop ? WNOHANG : 0);
+
+        if (wait_result == fk) {
+          process_finished = true;
+        } else if (wait_result == 0) {
+          if (build_stopping && !stop_sent) {
+            if (kill(-fk, SIGINT) == -1 && errno != ESRCH) {
+              std::cerr << "ENIGMA: kill() failed: "
+                        << strerror(errno) << std::endl;
+            }
+            stop_sent = true;
+          }
+          usleep(10000);
+        } else if (wait_result == -1) {
+          if (errno == EINTR)
+            continue;
+
+          std::cerr << "ENIGMA: waitpid() failed: "
+                    << strerror(errno) << std::endl;
+
+          for (char** i = argv + 1; *i; ++i)
+            free(*i);
+          free(argv);
+          return -1;
         }
-        usleep(10000); // hundredth of a second
+      }
+
+      if (stop_sent) {
+        int child_status = 0;
+        WaitForAllChildrenToDie(-fk, &child_status);
       }
       for (char** i = argv+1; *i; i++)
         free(*i);
@@ -588,7 +654,8 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       cout << "TRUE\n\n";
       path.insert(0, "PATH=");
       if (path != "PATH=") path += ":";
-      path += getenv("PATH") ? : "";
+      const char* env_path = std::getenv("PATH");
+      path += env_path ? env_path : "";
       const char *Cenviron[2] = { path.c_str(), NULL };
       return e_exec(cmd, Cenviron);
     }
