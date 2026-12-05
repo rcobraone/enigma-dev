@@ -108,6 +108,11 @@ void EnigmaPlugin::PrintBuiltins(std::string& fName) {
       types.push_back(currentResource);
 
     currentResource = NextResource();
+    if (currentResource == nullptr && !ResourcesAtEnd()) {
+      std::cerr << "ERROR: Resource enumeration returned an invalid resource."
+                << std::endl;
+      return;
+    }   
   }
 
   std::sort(types.begin(), types.end());
@@ -118,6 +123,11 @@ void EnigmaPlugin::PrintBuiltins(std::string& fName) {
   if (!fName.empty()) {
     std::cout << "Writing builtins..." << std::endl;
     fb.open(fName.c_str(), std::ios::out);
+    if (!fb.is_open()) {
+      std::cerr << "Error: unable to open output file: "
+                << fName << std::endl;
+      return;
+    }   
     out.rdbuf(&fb);
   }
 
@@ -134,6 +144,12 @@ void EnigmaPlugin::PrintBuiltins(std::string& fName) {
   out << "[Functions]" << std::endl;
   for (const auto& f : functions)
     out << f.second << std::endl;
+
+  if (!out) {
+    std::cerr << "Failed while writing builtins output: "
+              << fName << std::endl;
+    return;
+  }
 
   if (!fName.empty()) {
     fb.close();
