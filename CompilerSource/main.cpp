@@ -16,6 +16,7 @@
 **/
 
 #include <time.h>
+#include <cstring>
 #include <string>
 #include <iostream>
 #include <fstream>
@@ -49,6 +50,7 @@ int m_prog_loop_cfp();
 #else
  #define DLLEXPORT extern "C"
  #include <cstdio>
+ #include <sys/time.h>
    #define DECLARE_TIME()  timeval ts, tn
    #define START_TIME() gettimeofday(&ts,NULL);
    #define STOP_TIME() gettimeofday(&tn,NULL);
@@ -84,6 +86,17 @@ DLLEXPORT const char* libInit_path(EnigmaCallbacks* ecs, const char* enigma_path
     enigma_path = ".";
 	
   enigma_root = enigma_path;
+  
+  // Clear callbacks from a previous IDE instance.
+  ide_execute = ecs->ide_execute;
+  ide_compress_data = ecs->ide_compress_data;  
+  ide_dia_open = nullptr;
+  ide_dia_add = nullptr;
+  ide_dia_clear = nullptr;
+  ide_dia_progress = nullptr;
+  ide_dia_progress_text = nullptr;
+  ide_output_redirect_file = nullptr;
+  ide_output_redirect_reset = nullptr;
   
   if (ecs)
   {
@@ -125,10 +138,28 @@ DLLEXPORT void libFree() {
   delete main_context;
   main_context = nullptr;
  
-  delete current_language;
-  current_language = nullptr;
+  if (current_language != nullptr) {
+    for (auto it = languages.begin(); it != languages.end();) {
+      if (it->second == current_language) {
+        it = languages.erase(it);
+      } else {
+        ++it;
+      }
+    }
+
+    delete current_language;
+    current_language = nullptr;
+  }
 
   jdi::clean_up();
+
+  // Do not retain callbacks after compiler shutdown.
+  ide_dia_open = nullptr;+  ide_dia_add = nullptr;
+  ide_dia_clear = nullptr;
+  ide_dia_progress = nullptr;
+  ide_dia_progress_text = nullptr;
+  ide_output_redirect_file = nullptr;
+  ide_output_redirect_reset = nullptr; 
 }
 
 
@@ -143,6 +174,16 @@ extern void print_definition(string n);
 
 DLLEXPORT syntax_error *definitionsModified(const char* wscode, const char* targetYaml)
 {
+if (current_language == nullptr ||
+    wscode == nullptr ||
+    targetYaml == nullptr) {
+    ide_passback_error.set(
+        0, 0, -1,
+        "Compiler is not initialized or invalid definitions arguments"
+    );
+    return &ide_passback_error;
+}
+
   current_language->definitionsModified(wscode, targetYaml);
   return &ide_passback_error;
 }
@@ -156,19 +197,57 @@ DLLEXPORT syntax_error *syntaxCheck(int script_count, const char* *script_names,
                            "Invalid script list passed to syntaxCheck");
     return &ide_passback_error;
   }
+  
+  if (main_context == nullptr || current_language == nullptr) {
+    ide_passback_error.set(
+        0, 0, -1,
+        "Compiler is not initialized"
+    );
+    return &ide_passback_error;
+  }
 	
   cout << "******** Compiling Initialized ********" << endl;
+  if (main_context == nullptr || current_language == nullptr) {
+    ide_passback_error.set(
+        0, 0, -1,
+        "Compiler is not initialized"
+    );
+    return &ide_passback_error;
+  }
 
   //First, we make a space to put our scripts.
   jdi::using_scope globals_scope("<ENIGMA Resources>", main_context->get_global());
 
   cout << "Checkpoint." << endl;
-  for (int i = 0; i < script_count; i++)
-    current_language->quickmember_script(&globals_scope,script_names[i]);
+   for (int i = 0; i < script_count; ++i) {
+    if (script_names[i] == nullptr) {
+        ide_passback_error.set(
+            0, 0, -1,
+            "Script name cannot be null"
+        );
+        return &ide_passback_error;
+    }
 
+    current_language->quickmember_script(
+        &globals_scope,
+        script_names[i]
+    );
+}
   cout << "Starting syntax check." << endl;
   std::string newcode;
+  const size_t code_length = std::strlen(code);
   ide_passback_error.absolute_index = syncheck::syntaxcheck(code, newcode);
+  
+  if (ide_passback_error.absolute_index < -1 ||
+      (ide_passback_error.absolute_index >= 0 &&
+    static_cast<size_t>(ide_passback_error.absolute_index) > code_length) {
+    ide_passback_error.set(
+        0, 0, -1,
+        "Parser returned an invalid source position"
+    );
+    return &ide_passback_error;
+  }
+
   cout << "Syntax checking complete." << endl;
   error_sstring = syncheck::syerr;
 
