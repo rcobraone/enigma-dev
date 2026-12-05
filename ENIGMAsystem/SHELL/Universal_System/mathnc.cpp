@@ -47,6 +47,12 @@ namespace enigma_user
   }
 
   bool point_in_triangle(ma_scalar px, ma_scalar py, ma_scalar x1, ma_scalar y1, ma_scalar x2, ma_scalar y2, ma_scalar x3, ma_scalar y3) {
+    const ma_scalar area =
+        (x2 - x1) * (y3 - y1) -
+        (x3 - x1) * (y2 - y1);
+    if (area == 0)
+      return false;
+	  
     ma_scalar a = (x1 - px)*(y2 - py) - (x2 - px)*(y1 - py);
     ma_scalar b = (x2 - px)*(y3 - py) - (x3 - px)*(y2 - py);
     ma_scalar c = (x3 - px)*(y1 - py) - (x1 - px)*(y3 - py);
