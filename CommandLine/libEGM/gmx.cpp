@@ -130,6 +130,9 @@ class gmx_root_walker {
 
   std::string fix_folder_name(const std::string &name) {
     std::string fixedName = name;
+    if (fixedName.empty())
+      return fixedName;
+    
     fixedName[0] = toupper(fixedName[0]);
     if (fixedName != "Help" && fixedName.back() != 's') fixedName += 's';
     return fixedName;
@@ -177,7 +180,7 @@ class gmx_root_walker {
         size_t marker = res.find_last_of("\\");  // split sound\song
         if (marker != std::string::npos) {
           resName = res.substr(marker + 1, res.length());
-          resType = res.substr(0, (res[marker - 1] == 's') ? marker - 1 : marker);
+          resType = res.substr(0, (marker > 0 && res[marker - 1] == 's') ? marker - 1 : marker);
         } else {  // some things are in the root (eg help.rtoutStream
         }
 
@@ -383,7 +386,15 @@ void PackRes(const LookupMap& resMap, std::string &dir, std::unordered_map<std::
           if (!isAttribute) {  // if data we want is not in an attribute (eg <bar x="9001">)
             if (isSplit) {     // if data use a comma delimiter (eg (<foo>0,7,9</foo>)
               std::vector<std::string> split = split_string(node.text().as_string(), ',');
-              splitValue = split[static_cast<int>(gmxName.back()) - '0'];
+               const int splitIndex = static_cast<int>(gmxName.back()) - '0';
+               if (splitIndex < 0 ||
+                   static_cast<size_t>(splitIndex) >= split.size()) {
+                 errStream << "Error: invalid split field "
+                           << gmxName << " at " << node.path()
+                           << std::endl;
+                 continue;
+               }
+               splitValue = split[static_cast<size_t>(splitIndex)];
             } else  // else data is just in an xml tag (eg <foo>Josh can't read code</foo>)
               xmlValue = child.text();
           }
