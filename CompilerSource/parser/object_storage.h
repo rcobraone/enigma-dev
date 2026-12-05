@@ -34,7 +34,7 @@
 #include <string>
 #include <vector>
 #include <iostream> 
-#include <type_traits
+#include <type_traits>
 #include "darray.h"
 #include "event_reader/event_parser.h"
 
