@@ -105,6 +105,10 @@ static inline bool can_add_room(size_t room_count)
     if (!valid_view_dimensions(view_wview[vc], view_hview[vc])) {
       return;
     }
+    if (view_hborder[vc] < 0 || view_vborder[vc] < 0 ||
+        view_hspeed[vc] < -1 || view_vspeed[vc] < -1) {
+      return;
+    }
     if (!std::isfinite(static_cast<double>(view_hspeed[vc])) ||
         !std::isfinite(static_cast<double>(view_vspeed[vc])) ||
         !std::isfinite(static_cast<double>(view_hborder[vc])) ||
@@ -205,6 +209,20 @@ static inline bool can_add_room(size_t room_count)
   void roomstruct::gotome(bool gamestart)
   {
     using namespace enigma_user;
+
+    // Allocate bookkeeping storage before changing room state.
+    std::vector<int> created;
+    try
+    {
+      created.reserve(instances.size());
+    }
+    catch (const std::bad_alloc&)
+    {
+      return;
+    }
+    {
+      return;
+    }
 
     this->end();
 
@@ -613,7 +631,7 @@ bool room_exists(int roomid)
 
 int room_set_width(int indx, int wid)
 {
-  if (!valid_room_index(indx))
+  if (!valid_room_index(indx) || wid <= 0)
     return 0;
   errcheck(indx,"Nonexistent room", 0);
   enigma::roomdata[indx]->width = wid;
@@ -622,7 +640,7 @@ int room_set_width(int indx, int wid)
 
 int room_set_height(int indx, int hei)
 {
-  if (!valid_room_index(indx))
+  if (!valid_room_index(indx) || hei <= 0)
     return 0;
   errcheck(indx,"Nonexistent room", 0);
   enigma::roomdata[indx]->height = hei;
@@ -663,7 +681,9 @@ int room_set_view(int indx, int vind, int vis, int xview, int yview, int wview, 
   if (!valid_room_index(indx) ||
       vind < 0 || vind >= 8 ||
       !enigma::valid_view_dimensions(wview, hview) ||
-      !enigma::valid_view_dimensions(wport, hport))
+      !enigma::valid_view_dimensions(wport, hport) ||
+      hborder < 0 || vborder < 0 ||
+      hspeed < -1 || vspeed < -1)
   {
     return 0;
   }
