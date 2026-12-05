@@ -43,6 +43,10 @@ int lang_CPP::compile_writeDefraggedEvents(
     const GameData &game, const std::set<EventGroupKey> &used_events,
     const ParsedObjectVec &parsed_objects) {
   ofstream wto((codegen_directory/"Preprocessor_Environment_Editable/IDE_EDIT_evparent.h").u8string().c_str());
+  if (!wto.is_open()) {
+    return -1;
+  }
+
   wto << license;
 
   //Write timeline/moment names. Timelines are like scripts, but we don't have to worry about arguments or return types.
@@ -117,12 +121,18 @@ int lang_CPP::compile_writeDefraggedEvents(
   wto << "  };" << endl;
   wto << "}" << endl;
   wto.close();
-
+  if (wto.fail()) {
+    return -1;
+  }
 
   /* Now we writes an initializer function for the whole system. This allocates
   ** event iterator queue heads and populates some metadata for error reporting.
   *****************************************************************************/
   wto.open((codegen_directory/"Preprocessor_Environment_Editable/IDE_EDIT_events.h").u8string().c_str());
+  if (!wto.is_open()) {
+    return -1;
+  }
+
   wto << license;
   wto << "namespace enigma" << endl << "{" << endl;
 
@@ -136,6 +146,9 @@ int lang_CPP::compile_writeDefraggedEvents(
 
   int obj_high_id = 0;
   for (parsed_object *obj : parsed_objects) {
+    if (!obj) {
+      return -1;
+    }
     if (obj->id > obj_high_id) obj_high_id = obj->id;
   }
   wto << "    objects = new objectid_base[" << (obj_high_id+1) << "]; // Allocated here; not really meant to change." << endl;
@@ -243,6 +256,9 @@ int lang_CPP::compile_writeDefraggedEvents(
   // Done, end the namespace
   wto << "} // namespace enigma" << endl;
   wto.close();
-
+  if (wto.fail()) {
+    return -1;
+  }
+  
   return 0;
 }
