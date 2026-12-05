@@ -214,12 +214,7 @@ namespace jdi {
 
 namespace jdi {
 
-/// add node_func	
-struct node_func: node {
-   parameter_ct params;
-   node_func(node*, parameter_ct&);
-   node_func(node*, const parameter_ct&);
-   ~node_func();
+
  };	
   /// Parameter storage type; contains type info and other important parameter info.
   struct ref_stack::parameter: full_type {
