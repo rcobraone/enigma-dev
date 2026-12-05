@@ -31,6 +31,14 @@ namespace jdi {
   full_type::full_type(jdi::definition* d, int f): def(d), refs(), flags(f) {}
   full_type::full_type(jdi::definition* d, const jdi::ref_stack &r, int f): def(d), refs(r), flags(f) {}
   full_type::full_type(const full_type& ft): def(ft.def), refs(ft.refs), flags(ft.flags) { /* cerr << "DUPLICATED FULLTYPE" << endl; */ }
+  full_type& full_type::operator=(const full_type& ft) {
+    if (this != &ft) {
+      full_type copy(ft);
+      swap(copy);
+    }
+    return *this;
+  }
+
   
   void full_type::swap(full_type& ft) { 
     jdi::definition* ds = ft.def;
@@ -40,9 +48,14 @@ namespace jdi {
     refs.swap(ft.refs);
   }
   void full_type::copy(const full_type& ft) {
-    def = ft.def;
-    flags = ft.flags;
-    refs.copy(ft.refs);
+  if (this == &ft)
+    return;
+    
+  ref_stack copied_refs(ft.refs);
+
+  refs.swap(copied_refs);
+  def = ft.def;
+  flags = ft.flags;
   }
   
   bool full_type::operator==(const full_type& other) const {
@@ -89,7 +102,9 @@ namespace jdi {
     definition *type = def; definition_typed *typed;
     if (!type)
       return *this;
-    while ((type->flags & (DEF_TYPED | DEF_TYPENAME)) == (DEF_TYPED | DEF_TYPENAME) and ((definition_typed*)type)->type) {
+    while ((type->flags & (DEF_TYPED | DEF_TYPENAME)) == (DEF_TYPED | DEF_TYPENAME) &&
+       ((definition_typed*)type)->type &&
+       ((definition_typed*)type)->type != type) {
       typed = (definition_typed*)type;
       type = typed->type;
       ref_stack app = typed->referencers;
