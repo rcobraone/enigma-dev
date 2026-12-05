@@ -45,7 +45,8 @@ void exe_loadfonts(FILE_t* exe) {
   if (memcmp(&nullhere, "FNT ", sizeof(int)) != 0) return;
 
   if (!fread_wrapper(&fontcount, 4, 1, exe)) return;
-  if ((int)fontcount != rawfontcount) {
+  if (rawfontcount < 0 ||
+      fontcount != static_cast<unsigned>(rawfontcount)) {
     DEBUG_MESSAGE("Resource data does not match up with game metrics. Unable to improvise.", MESSAGE_TYPE::M_ERROR);
     return;
   }
@@ -61,6 +62,12 @@ void exe_loadfonts(FILE_t* exe) {
     }
     if (!fread_wrapper(&twid, 4, 1, exe)) return;
     if (!fread_wrapper(&thgt, 4, 1, exe)) return;
+    
+    if (twid == 0 || thgt == 0) {
+      DEBUG_MESSAGE("Invalid font bitmap dimensions.",
+                    MESSAGE_TYPE::M_ERROR);
+      return;
+    }
 
     SpriteFont font;
 
@@ -78,9 +85,18 @@ void exe_loadfonts(FILE_t* exe) {
     }
     const size_t size = static_cast<size_t>(twid) * thgt;
     
+    std::unique_ptr<unsigned char[]> mono(
+        new (std::nothrow) unsigned char[size]);
 
-    std::unique_ptr<unsigned char[]> mono(new unsigned char[size]);
-    if (!fread_wrapper(mono, sizeof(char), size, exe)) {
+    if (!mono) {
+      DEBUG_MESSAGE("Failed to allocate font bitmap.",
+                    MESSAGE_TYPE::M_ERROR);
+      return;
+    }
+
+    if (fread_wrapper(mono.get(), sizeof(char), size, exe) != size) {
+      DEBUG_MESSAGE("Font bitmap data is truncated.",
+                    MESSAGE_TYPE::M_ERROR);
       return;
     }
     
