@@ -14,26 +14,33 @@ namespace fs = std::filesystem;
 
 using namespace buffers::resources;
 
-inline std::string word_wrap(std::string text, unsigned per_line)
+inline std::string word_wrap(std::string text, size_t per_line)
 {
-  unsigned line_begin = 0;
+  if (text.empty() || per_line == 0)
+    return text;
+	
+  size_t line_begin = 0;
 
   while (line_begin < text.size())
   {
-    const unsigned ideal_end = line_begin + per_line ;
-    unsigned line_end = ideal_end <= text.size() ? ideal_end : text.size()-1;
+    const size_t ideal_end = line_begin + per_line;
+    size_t line_end =
+        ideal_end <= text.size() ? ideal_end : text.size() - 1;
 
-    if (line_end == text.size() - 1)
-      ++line_end;
-    else if (std::isspace(text[line_end]))
+    if (line_end == text.size())
+    {
+      // Nothing more to wrap.
+    }
+    else if (std::isspace(static_cast<unsigned char>(text[line_end])))
     {
       text[line_end] = '\n';
       ++line_end;
     }
     else
     {
-      unsigned end = line_end;
-      while ( end > line_begin && !std::isspace(text[end]))
+      size_t end = line_end;
+      while (end > line_begin &&
+             !std::isspace(static_cast<unsigned char>(text[end])))
         --end;
 
       if (end != line_begin)
@@ -63,10 +70,10 @@ inline list_t splitString(const std::string &str)
   list_t list;
 
   std::stringstream ss(str);
-  while( ss.good() )
+  std::string substr;
+  while (std::getline(ss, substr, ','))
   {
-    std::string substr;
-    getline( ss, substr, ',' );
+   if (!substr.empty())
     list.push_back( substr );
   }
 
@@ -89,7 +96,11 @@ OptionsParser::OptionsParser() : _desc("Options")
   std::string def_platform, def_workdir, def_compiler;
   #if CURRENT_PLATFORM_ID == OS_WINDOWS
     def_platform = "Win32";
-    def_workdir = std::string(getenv("LOCALAPPDATA")) + "/ENIGMA/";
+    const char* localAppData = std::getenv("LOCALAPPDATA");
+    if (localAppData && *localAppData)
+      def_workdir = (fs::path(localAppData) / "ENIGMA").string();
+    else
+      def_workdir = (fs::temp_directory_path() / "ENIGMA").string();
     def_compiler = "gcc";
   #elif CURRENT_PLATFORM_ID ==  OS_MACOSX
     def_platform = "Cocoa";
@@ -168,12 +179,20 @@ int OptionsParser::ReadArgs(int argc, char* argv[])
                    .options(_desc).positional(_positional).run(),
                _rawArgs);
                
-    _enigmaRoot = fs::absolute(_rawArgs["enigma-root"].as<std::string>()).string();
-    
-    if (!_enigmaRoot.empty() && _enigmaRoot.back() != '/') _enigmaRoot += "/";
+    _enigmaRoot = fs::absolute(
+        _rawArgs["enigma-root"].as<std::string>()
+    ).string();
 
     if (!_rawArgs.count("info"))
       opt::notify(_rawArgs);
+
+    const int port = _rawArgs["port"].as<int>();
+    if (port < 1 || port > 65535)
+      throw std::logic_error("Option 'port' must be between 1 and 65535.");
+      
+    const int jobs = _rawArgs["jobs"].as<int>();
+    if (jobs < 1)
+      throw std::logic_error("Option 'jobs' must be at least 1.");
       
     if (!_rawArgs.count("help") && !_rawArgs.count("list") && !_rawArgs.count("info") && !_rawArgs.count("server") && !_rawArgs.count("output")) {
       throw std::logic_error("Option 'help', 'list', 'info', 'server', or option 'output' is required.");
@@ -191,22 +210,37 @@ int OptionsParser::ReadArgs(int argc, char* argv[])
   
   std::string config = _rawArgs["config"].as<std::string>();
   if (!config.empty()) {
-    if (fs::exists(config)) _loadedSettings = egm::ReadYamlFileAs<Settings>(config);
-    else { 
-      std::cerr << "Error: Configuration file: \"" << config << "\" does not exists" << std::endl;
+    std::error_code config_ec;
+    const bool config_exists = fs::exists(config, config_ec);
+    if (config_ec) {
+      std::cerr << "OPTIONS_ERROR: Unable to access configuration file \""
+                << config << "\": "
+                << config_ec.message() << std::endl;
+      return OPTIONS_ERROR;
+    }
+
+    if (config_exists)
+      _loadedSettings = egm::ReadYamlFileAs<Settings>(config);
+    else {
+      std::cerr << "Error: Configuration file: \"" << config
+                << "\" does not exist" << std::endl;
       return OPTIONS_ERROR;
     }
   }
 
-  find_ey("ENIGMAsystem/SHELL/");
+  if (find_ey("ENIGMAsystem/SHELL/") == OPTIONS_ERROR)
+    return OPTIONS_ERROR;
 
   // Platform Compilers
 #if CURRENT_PLATFORM_ID == OS_WINDOWS
-  find_ey("Compilers/Windows");
+  if (find_ey("Compilers/Windows") == OPTIONS_ERROR)
+    return OPTIONS_ERROR;
 #elif CURRENT_PLATFORM_ID ==  OS_MACOSX
-  find_ey("Compilers/MacOSX");
+  if (find_ey("Compilers/MacOSX") == OPTIONS_ERROR)
+    return OPTIONS_ERROR;
 #else
-  find_ey("Compilers/Linux");
+  if (find_ey("Compilers/Linux") == OPTIONS_ERROR)
+    return OPTIONS_ERROR;
 #endif
 
   return OPTIONS_SUCCESS;
@@ -239,6 +273,9 @@ int OptionsParser::HandleArgs()
 
 std::string OptionsParser::APIyaml(const buffers::resources::Settings* currentConfig)
 {
+  if (currentConfig == nullptr)
+    currentConfig = &_loadedSettings;
+	
   std::string audio = _rawArgs["audio"].as<std::string>();
   std::string platform = _rawArgs["platform"].as<std::string>();
   std::string compiler = _rawArgs["compiler"].as<std::string>();
@@ -251,26 +288,33 @@ std::string OptionsParser::APIyaml(const buffers::resources::Settings* currentCo
   std::string eobjs_directory = fs::absolute(_rawArgs["workdir"].as<std::string>()).string();
   std::string codegen_directory = fs::absolute(_rawArgs["codegen"].as<std::string>()).string(); 
   
-  // Only override passed arguments if passed a configuration
-  if (currentConfig != nullptr) {
-    const auto &api = currentConfig->api();
-    if (api.has_target_audio()) audio = api.target_audio();
-    if (api.has_target_platform()) platform = api.target_platform();
-    if (api.has_target_compiler()) compiler = api.target_compiler();
-    if (api.has_target_graphics()) graphics = api.target_graphics();
-    if (api.has_target_widgets()) widgets = api.target_widgets();
-    if (api.has_target_collision()) collision = api.target_collision();
-    if (api.has_target_network()) network = api.target_network();
-    
-    const auto &compilerSettings = currentConfig->compiler();
-    if (compilerSettings.has_eobjs_directory()) eobjs_directory = compilerSettings.eobjs_directory();
-    if (compilerSettings.has_codegen_directory()) codegen_directory = compilerSettings.codegen_directory();
-  }
+  if (currentConfig == nullptr)
+    currentConfig = &_loadedSettings;
 
-  // No emake flags to worry about for these
-  if (currentConfig == nullptr) currentConfig = &_loadedSettings;
-  
+  const auto &api = currentConfig->api();
+  if (_rawArgs["audio"].defaulted() && api.has_target_audio())
+    audio = api.target_audio();
+  if (_rawArgs["platform"].defaulted() && api.has_target_platform())
+    platform = api.target_platform();
+  if (_rawArgs["compiler"].defaulted() && api.has_target_compiler())
+    compiler = api.target_compiler();
+  if (_rawArgs["graphics"].defaulted() && api.has_target_graphics())
+    graphics = api.target_graphics();
+  if (_rawArgs["widgets"].defaulted() && api.has_target_widgets())
+    widgets = api.target_widgets();
+  if (_rawArgs["collision"].defaulted() && api.has_target_collision())
+    collision = api.target_collision();
+  if (_rawArgs["network"].defaulted() && api.has_target_network())
+    network = api.target_network();
+
   const auto &compilerSettings = currentConfig->compiler();
+  if (_rawArgs["workdir"].defaulted() &&
+      compilerSettings.has_eobjs_directory())
+    eobjs_directory = compilerSettings.eobjs_directory();
+  if (_rawArgs["codegen"].defaulted() &&
+      compilerSettings.has_codegen_directory())
+    codegen_directory = compilerSettings.codegen_directory();
+
   int inherit_strings = compilerSettings.has_inherit_strings() ? compilerSettings.inherit_strings() : 0;
   int inherit_escapes = compilerSettings.inherit_escapes() ? compilerSettings.inherit_escapes() : 0;
   int inherit_increment = compilerSettings.has_inherit_increment() ? compilerSettings.inherit_increment() : 0;
@@ -317,14 +361,37 @@ int OptionsParser::find_ey(const char* dir)
 {
   fs::path targetDir(_enigmaRoot);
   targetDir /= dir;
-  fs::recursive_directory_iterator iter(targetDir);
+  std::error_code ec;
+  fs::recursive_directory_iterator iter(
+      targetDir,
+      fs::directory_options::skip_permission_denied,
+      ec);
 
-  for(auto& p : iter)
+  if (ec)
   {
-    fs::path i = p.path();
-    if (is_regular_file(i))
+    std::cerr << "OPTIONS_ERROR: Unable to scan directory \""
+              << targetDir.string() << "\": "
+              << ec.message() << std::endl;
+    return OPTIONS_ERROR;
+  }
+
+  for (auto end = fs::recursive_directory_iterator(); iter != end;
+       iter.increment(ec))
+ {
+    if (ec)
     {
-      auto ey = i.string().find(".ey");
+      std::cerr << "OPTIONS_ERROR: Unable to scan directory \""
+                << targetDir.string() << "\": "
+                << ec.message() << std::endl;
+      return OPTIONS_ERROR;
+    }
+
+    auto& p = *iter;	  
+    fs::path i = p.path();
+    std::error_code file_ec;
+    if (fs::is_regular_file(i, file_ec))
+    {
+      const bool isEy = i.extension() == ".ey";
 
       list_t apiType(8);
       apiType[0] = "Platform";
@@ -336,7 +403,7 @@ int OptionsParser::find_ey(const char* dir)
       apiType[6] = "Extensions";
       apiType[7] = "Compilers";
 
-      if (ey != std::string::npos)
+      if (isEy)
       {
         for (auto &&t : apiType)
         {
@@ -369,7 +436,17 @@ int OptionsParser::printInfo(const std::string &api)
 
       if (ifabout.is_open())
       {
-        ey_data about = parse_eyaml(ifabout, p);
+        ey_data about;
+        try
+        {
+          about = parse_eyaml(ifabout, p);
+        }
+        catch (const std::exception& ex)
+        {
+          std::cerr << "OPTIONS_ERROR: Unable to parse \""
+                    << p << "\": " << ex.what() << std::endl;
+          continue;
+        }
 
         std::string name = about.get("name");
         std::string desc = about.get("description");
@@ -482,13 +559,22 @@ int OptionsParser::mode(const std::string &str)
 
 int OptionsParser::searchCompilers(const std::string &target)
 {
-  auto it = std::find_if(std::begin(_api["Compilers"]), std::end(_api["Compilers"]), [target](std::string &a)
+  auto apiIt = _api.find("Compilers");
+  if (apiIt == _api.end()) {
+    std::cerr << "OPTIONS_ERROR: Compiler API is unavailable"
+              << std::endl;
+    return OPTIONS_ERROR;
+  }
+
+  auto it = std::find_if(std::begin(apiIt->second),
+                         std::end(apiIt->second),
+                          [target](std::string &a)
   {
     fs::path ey(a);
     return ey.stem().string() == target;
   });
 
-  if (it != std::end(_api["Compilers"]))
+  if (it != std::end(apiIt->second))
   {
     return OPTIONS_SUCCESS;
   }
@@ -502,17 +588,38 @@ int OptionsParser::searchCompilers(const std::string &target)
 
 int OptionsParser::searchAPI(const std::string &api, const std::string &target)
 {
-  auto it = std::find_if(std::begin(_api[api]), std::end(_api[api]), [target](std::string &a)
+  auto apiIt = _api.find(api);
+  if (apiIt == _api.end()) {
+    std::cerr << "OPTIONS_ERROR: Unknown API: "
+              << api << std::endl;
+    return OPTIONS_ERROR;
+  }
+
+  auto it = std::find_if(std::begin(apiIt->second),
+                         std::end(apiIt->second),
+                         [target](std::string &a)
   {
     std::ifstream ifabout(a, std::ios_base::in);
+    if (!ifabout.is_open())
+      return false;
+
+    try
+    {   
     ey_data about = parse_eyaml(ifabout, a);
     std::string id = about.get("identifier");
     if (id.empty())
       id = about.get("id"); // allow alias
     return (id == target);
+    }
+    catch (const std::exception& ex)
+    {
+      std::cerr << "OPTIONS_ERROR: Unable to parse \""
+                << a << "\": " << ex.what() << std::endl;
+      return false;
+    }   
   });
 
-  if (it != std::end(_api[api]))
+  if (it != std::end(apiIt->second))
   {
     //set api
     std::string lower = ToLower(api);
@@ -574,9 +681,15 @@ int OptionsParser::extensions(const std::string &str)
     _extensions = "";
     for (auto &&e : ext)
     {
+      if (e.empty())
+        continue;
+		
       int valid = searchAPI("Extensions", e);
       if (valid == OPTIONS_ERROR)
+      {
+        _extensions.clear();     
         return OPTIONS_ERROR;
+	  }
     }
   }
 
