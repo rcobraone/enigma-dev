@@ -34,6 +34,9 @@
 #include <iostream>
 #include <fstream>
 #include <cstdlib>
+#include <cstddef>
+#include <string>
+#include <filesystem>
 
 #ifdef _WIN32
   #define byte __windows_byte_workaround
@@ -60,29 +63,53 @@ static std::filesystem::path lastcodegen_directory;
 // then returns whether or not the output from this call must be manually redirected to the output file ofile.
 static bool toolchain_parseout(string line, string &exename, string &command, string ofile = "")
 { 
-  pt pos = 0, spos;
+  size_t pos = 0;
+  const size_t length = line.length();
 
-  /* Isolate the executable path and filename
-  ***********************************************/
-    while (is_useless(line[pos]) and pos<line.length()) pos++; // Skip leading whitespace
-    if (pos == line.length()) return false;
-    spos = pos;
+  exename.clear();
+  command.clear();
 
-    if (line[pos] == '"' and ++spos)
-      while (line[++pos] != '"' and pos<line.length())
-        if (line[pos] == '\\') pos++; else {}
-    else if (line[pos] == '\'' and ++spos)
-      while (line[++pos] != '\'' and pos<line.length())
-        if (line[pos] == '\\') pos++; else {}
-    else while (!is_useless(line[++pos]) and pos<line.length());
+  // Skip leading whitespace.
+  while (pos < length && is_useless(line[pos]))
+    ++pos;
 
-  exename = line.substr(spos,pos-spos);
-  if (pos >= line.length())
-    return (command = "", true);
+  if (pos >= length)
+    return false;
 
-  /* Isolate the command part of our input line
-  **********************************************/
-  while (is_useless(line[++pos]));
+  // Isolate executable name.
+  const char quote = (line[pos] == '"' || line[pos] == '\'')
+                         ? line[pos++]
+                         : '\0';
+
+  const size_t start = pos;
+
+  if (quote != '\0') {
+    while (pos < length && line[pos] != quote) {
+      if (line[pos] == '\\' && pos + 1 < length)
+        ++pos;
+      ++pos;
+    }
+
+    // Reject unterminated quoted executable names.
+    if (pos >= length)
+      return false;
+
+    exename = line.substr(start, pos - start);
+    ++pos;
+  } else {
+    while (pos < length && !is_useless(line[pos]))
+      ++pos;
+
+    exename = line.substr(start, pos - start);
+  }
+
+  if (pos >= length)
+    return true;
+
+  // Isolate the remaining command arguments.
+  while (pos < length && is_useless(line[pos]))
+    ++pos;
+
   command = line.substr(pos);
 
   /* Parse the command for keywords such as $out and $blank
@@ -99,12 +126,18 @@ static bool toolchain_parseout(string line, string &exename, string &command, st
     bool mblank = false;
     srp = command.find("$blank");
     while (srp != string::npos) {
-      command.replace(srp,6,("\"" + (codegen_directory/"enigma_blank.txt").u8string() + "\"").c_str());
+      command.replace(srp, 6, "\"" +
+                      (codegen_directory/"enigma_blank.txt").u8string() + "\"");
       srp = command.find("$blank");
       mblank = true;
     }
     if (mblank)
-      fclose(fopen((codegen_directory/"enigma_blank.txt").u8string().c_str(),"wb"));
+    {
+      std::ofstream blank_file(
+          (codegen_directory/"enigma_blank.txt").u8string(),
+          std::ios::binary | std::ios::trunc);
+
+    }
 
   /* Return whether or not to redirect */
   return redir;
@@ -118,9 +151,6 @@ const char* establish_bearings(const char *compiler)
 
   if (!load_compiler_ey(compiler))
     return (sprintf(errbuf, "Could not open compiler descriptor `%s`.", compiler), errbuf);
-  
-  lastbearings = compiler;
-  lastcodegen_directory = codegen_directory;
   
   string GCC_location;
 
@@ -159,40 +189,68 @@ const char* establish_bearings(const char *compiler)
   /* Parse include directories
   ****************************************/
     string idirs = fc((codegen_directory/"enigma_searchdirs.txt").u8string().c_str());
-    if (idirs == "")
+    if (idirs.empty())
       return "Invalid search directories returned. Error 6.";
 
-    pt pos = 0;
+    size_t pos = 0;
     string idirstart = compilerInfo.searchdirs_start, idirend = compilerInfo.searchdirs_end;
     cout << "Searching for directories between \"" << idirstart << "\" and \"" << idirend << "\"" << endl;
     if (idirstart != "")
     {
       pos = idirs.find(idirstart);
-      if (pos == string::npos or (pos > 0 and idirs[pos-1] != '\n' and idirs[pos-1] != '\r')) {
+      if (pos == string::npos || 
+          (pos > 0 && idirs[pos - 1] != '\n' && idirs[pos - 1] != '\r')) { 
         return "Invalid search directories returned. Start search string does not match a line.";
       }
       pos += idirstart.length();
     }
-  
+    if (pos > idirs.length()) 
+      return "Invalid search directories returned. Invalid start position."; 
+ 
+    size_t endpos = string::npos; 
+    if (!idirend.empty()) { 
+      endpos = idirs.find(idirend, pos); 
+      if (endpos == string::npos) 
+        return "Invalid search directories returned. End search string not found."; 
+    } 
+ 
+    const string directory_section = 
+        idirs.substr(pos, endpos == string::npos ? string::npos : endpos - pos); 
+ 
     jdi::builtin->add_search_directory((enigma_root/"ENIGMAsystem/SHELL").u8string().c_str());
     jdi::builtin->add_search_directory((enigma_root/"shared").u8string().c_str());
     jdi::builtin->add_search_directory(codegen_directory.u8string().c_str());
 
-    while (is_useless(idirs[++pos]));
-
-    const pt endpos = (idirend != "")? idirs.find(idirend): string::npos;
-    idirs = idirs.substr(pos, endpos-pos); //Assume the rest of the file is full of these
-
-    pt spos = 0;
-    for (pos = 0; pos < idirs.length(); pos++)
-    {
-      if (idirs[pos] == '\r' or idirs[pos] == '\n')
-      {
-        idirs[pos] = '/';
-        jdi::builtin->add_search_directory(idirs.substr(spos,pos-spos+(idirs[pos-1] != '/')));
-        while (is_useless(idirs[++pos]));
-        spos = pos--;
-      }
+    // Parse one directory per line. Handle both LF and CRLF. 
+    pos = 0; 
+    while (pos < directory_section.length()) { 
+      while (pos < directory_section.length() && 
+             (directory_section[pos] == '\r' || 
+              directory_section[pos] == '\n' || 
+              is_useless(directory_section[pos]))) { 
+        ++pos; 
+      } 
+ 
+      const size_t start = pos; 
+ 
+      while (pos < directory_section.length() && 
+             directory_section[pos] != '\r' && 
+             directory_section[pos] != '\n') { 
+        ++pos; 
+      } 
+ 
+      size_t finish = pos; 
+      while (finish > start && is_useless(directory_section[finish - 1])) 
+        --finish; 
+ 
+      if (finish > start) { 
+        string directory = directory_section.substr(start, finish - start); 
+ 
+        if (directory.back() != '/' && directory.back() != '\\') 
+          directory += '/'; 
+ 
+        jdi::builtin->add_search_directory(directory); 
+      } 
     }
 
     cout << "Toolchain returned " << jdi::builtin->search_dir_count() << " search directories:\n";
@@ -219,6 +277,9 @@ const char* establish_bearings(const char *compiler)
   compilerInfo.MAKE_location = toolchainexec;
   if (parameters != "")
     cout << "WARNING: Discarding parameters `" << parameters << "` to " << compilerInfo.MAKE_location << "." << endl;
+ 
+  lastbearings = compiler; 
+  lastcodegen_directory = codegen_directory; 
 
   return 0;
 }

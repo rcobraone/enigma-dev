@@ -31,15 +31,21 @@
 
 #include "general/parse_basics_old.h"
 
+
 #include <string>
 #include <vector>
 #include <map>
 #include <sstream> // std::stringstream
 #include <fstream> // std::ifstream
 #include <iostream> // std::cerr
+#include <cstdlib>
+#include <cstddef>
 
 // TODO: delete me once this has a permenant home in shared
 inline std::string fc(const char* fn) {
+  if (fn == nullptr) 
+    return ""; 
+ 	
   std::ifstream t(fn);
   
   if (!t.is_open()) {
@@ -49,22 +55,45 @@ inline std::string fc(const char* fn) {
   
   std::stringstream buffer;
   buffer << t.rdbuf();
+ 
+  if (t.bad()) { 
+    std::cerr << "Failed to read " << fn << std::endl; 
+    return ""; 
+  } 
+   
   return buffer.str();
 }
 
 inline int rdir_system(std::string x, std::string y) { return system((x + " " + y).c_str()); }
 
-static inline std::vector<std::string> explode(std::string n) {
+static inline std::vector<std::string> explode(const std::string& n) {
   std::vector<std::string> ret;
-  size_t pos = 0, epos;
-  while (is_useless(n[pos])) pos++;
-  for (epos = n.find(','); epos != std::string::npos; epos = n.find(',', pos)) {
-    ret.push_back(n.substr(pos, epos - pos));
-    pos = epos;
-    while (is_useless(n[++pos]))
-      ;
+  size_t pos = 0;
+  const size_t length = n.length();
+
+  while (pos < length) {
+    while (pos < length && is_useless(n[pos]))
+      ++pos;
+
+    if (pos >= length)
+      break;
+
+    const size_t epos = n.find(',', pos);
+    const size_t end = epos == std::string::npos ? length : epos;
+
+    size_t trimmed_end = end;
+    while (trimmed_end > pos && is_useless(n[trimmed_end - 1]))
+      --trimmed_end;
+
+    if (trimmed_end > pos)
+      ret.push_back(n.substr(pos, trimmed_end - pos));
+
+    if (epos == std::string::npos)
+      break;
+
+    pos = epos + 1;
   }
-  if (n.length() > pos) ret.push_back(n.substr(pos));
+
   return ret;
 }
 
