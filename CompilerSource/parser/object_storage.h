@@ -33,7 +33,8 @@
 #include <set>
 #include <string>
 #include <vector>
-
+#include <iostream> 
+#include <type_traits
 #include "darray.h"
 #include "event_reader/event_parser.h"
 
@@ -125,7 +126,7 @@ template<typename Map, bool is_const> class ValueIterImpl {
   bool operator!=(const ValueIterImpl &other) const { return it_ != other.it_; }
   
   auto &operator*() const { return it_->second; }
-  auto &operator->() const { return it_->second; }
+  auto operator->() const { return &it_->second; }
 };
 
 template<typename T> using ValueIterator = ValueIterImpl<T, false>;
@@ -137,10 +138,9 @@ class EventIndex {
 
  public:
   bool declare(ParsedEvent *ev) {
-  if (ev == nullptr)
-    return false;	  
+    if (ev == nullptr) 
+      return false; 	  
     auto i = mapping_.insert({ev->ev_id, ev});
-    return i.first->second;
     return i.second;
   }
 
@@ -175,7 +175,7 @@ class EventGroupIndex {
   }
   void declare(ParsedEvent *ev) {
     if (ev == nullptr)
-      return	  
+      return;	  
     ParsedEventGroup &g = insert(ev->ev_id);
     if (ev->ev_id.IsStacked() || g.empty()) {
       g.push_back(ev);

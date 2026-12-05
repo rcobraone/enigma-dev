@@ -156,10 +156,15 @@ void CompileState::add_dot_accessed_local(string name) {
     msi::iterator itt = obj->locals.find(name); // Find a variable by this name
     if (itt != obj->locals.end() and itt->second.type != "") // If found, and indeed declared locally
     {
-      pair<map<string,useinfo>::iterator,bool> ins = uses.insert(pair<string,useinfo>(itt->second.type,useinfo()));
+      map<string,useinfo>::iterator previous =
+          uses.empty() ? uses.end() : uses.begin();
+      pair<map<string,useinfo>::iterator,bool> ins =
+          uses.insert(pair<string,useinfo>(itt->second.type,useinfo()));
       if (ins.second and uses.size() > 1) {
         user << "Warning: variable `" << name << "` is accessed via GM Integer, but varies in type.";
-        user << "Info: Declaration in object " << obj->name << " conflicts with that in object " << ins.first->second.lastobject << flushl;
+        user << "Info: Declaration in object " << obj->name
+             << " conflicts with that in object "
+             << previous->second.lastobject << flushl;
       }
       ins.first->second.lastobject = obj->name;
       ins.first->second.dec = itt->second;
