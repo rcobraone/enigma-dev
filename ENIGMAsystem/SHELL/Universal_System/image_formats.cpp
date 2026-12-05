@@ -35,7 +35,7 @@
 #include <iostream>
 #include <cstdio>
 #include <limits>
-
+#include <memory>
 #include "nlpo2.h"
 
 using namespace std;
@@ -269,41 +269,87 @@ RawImage image_crop(const RawImage& in, unsigned newWidth, unsigned newHeight) {
   return img;
 }
 
-unsigned long *bgra_to_argb(unsigned char *bgra_data, unsigned pngwidth, unsigned pngheight, bool prepend_size) {
+unsigned long *bgra_to_argb(
+    unsigned char *bgra_data,
+    unsigned pngwidth,
+    unsigned pngheight,
+    bool prepend_size
+
+) {
+
   if (pngwidth == 0 || pngheight == 0 || bgra_data == nullptr)
     return nullptr;
 
-  unsigned widfull = nlpo2(pngwidth), hgtfull = nlpo2(pngheight), ih, iw;
-  if (hgtfull != 0 &&
-      static_cast<size_t>(widfull) >
-          std::numeric_limits<size_t>::max() / hgtfull / 4u)
+  const unsigned widfull = nlpo2(pngwidth);
+  const unsigned hgtfull = nlpo2(pngheight);
+
+  if (widfull == 0 || hgtfull == 0)
     return nullptr;
 
-  const size_t bitmap_size =
-      static_cast<size_t>(widfull) * hgtfull * 4u;
-  unsigned char *bitmap = new unsigned char[bitmap_size]();
+  const size_t width = static_cast<size_t>(pngwidth);
+  const size_t height = static_cast<size_t>(pngheight);
 
-  unsigned i = 0;
-  unsigned elem_numb = pngwidth * pngheight + ((prepend_size) ? 2 : 0);
-  unsigned long *result = new unsigned long[elem_numb]();
+  if (width > std::numeric_limits<size_t>::max() / height)
+    return nullptr;
+
+  const size_t pixel_count = width * height;
+  const size_t extra = prepend_size ? 2u : 0u;
+
+  if (pixel_count >
+      std::numeric_limits<size_t>::max() - extra)
+    return nullptr;
+
+  const size_t elem_count = pixel_count + extra;
+
+  const size_t full_width = static_cast<size_t>(widfull);
+  const size_t full_height = static_cast<size_t>(hgtfull);
+
+  if (full_width >
+      std::numeric_limits<size_t>::max() / full_height / 4u)
+    return nullptr;
+
+  const size_t bitmap_size = full_width * full_height * 4u;
+
+  std::unique_ptr<unsigned char[]> bitmap(
+      new unsigned char[bitmap_size]());
+
+  std::unique_ptr<unsigned long[]> result(
+      new unsigned long[elem_count]());
+
+
+  size_t i = 0;
+
   if (prepend_size) {
-    result[i++] = pngwidth; result[i++] = pngheight; // this is required for xlib icon hint
+    result[i++] = pngwidth;
+    result[i++] = pngheight;
+
   }
 
-  for (ih = 0; ih < pngheight; ih++) {
-    unsigned tmp = ih * widfull * 4;
-    for (iw = 0; iw < pngwidth; iw++) {
-      bitmap[tmp + 0] = bgra_data[4 * pngwidth * ih + iw * 4 + 0];
-      bitmap[tmp + 1] = bgra_data[4 * pngwidth * ih + iw * 4 + 1];
-      bitmap[tmp + 2] = bgra_data[4 * pngwidth * ih + iw * 4 + 2];
-      bitmap[tmp + 3] = bgra_data[4 * pngwidth * ih + iw * 4 + 3];
-      result[i++] = bitmap[tmp + 0] | (bitmap[tmp + 1] << 8) | (bitmap[tmp + 2] << 16) | (bitmap[tmp + 3] << 24);
-      tmp += 4;
+  for (size_t y = 0; y < height; ++y) {
+    const size_t src_row = y * width * 4u;
+    const size_t dst_row = y * full_width * 4u;
+
+    for (size_t x = 0; x < width; ++x) {
+      const size_t src = src_row + x * 4u;
+      const size_t dst = dst_row + x * 4u;
+
+      bitmap[dst]     = bgra_data[src];
+      bitmap[dst + 1] = bgra_data[src + 1];
+      bitmap[dst + 2] = bgra_data[src + 2];
+      bitmap[dst + 3] = bgra_data[src + 3];
+
+      const uint32_t pixel =
+          static_cast<uint32_t>(bitmap[dst]) |
+          (static_cast<uint32_t>(bitmap[dst + 1]) << 8) |
+          (static_cast<uint32_t>(bitmap[dst + 2]) << 16) |
+          (static_cast<uint32_t>(bitmap[dst + 3]) << 24);
+          
+      result[i++] = static_cast<unsigned long>(pixel);
     }
   }
 
-  delete[] bitmap;
-  return result;
+  return result.release();
+
 }
 
 unsigned char* mono_to_rgba(unsigned char* pxdata, unsigned width, unsigned height) {
@@ -413,7 +459,7 @@ int image_save(const std::filesystem::path& filename, const unsigned char* data,
 }
 
 std::vector<RawImage> image_load_bmp(const std::filesystem::path& filename) {
-  if (std::ifstream bmp{filename.u8string(), ios::in | ios::binary}) {
+  if (std::ifstream bmp{filename, ios::in | ios::binary}) {
     std::stringstream buffer;
     buffer << bmp.rdbuf();
     return image_decode_bmp(buffer.str());
