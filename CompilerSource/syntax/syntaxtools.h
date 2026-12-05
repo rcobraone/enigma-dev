@@ -27,6 +27,8 @@
 
 inline bool is_wordop(string name)
 {
+  if (name.empty()) return false;
+
   switch (name[0]) {
     case 'a':
       return name == "and";
@@ -46,6 +48,8 @@ inline bool is_wordop(string name)
 
 inline bool is_statement(string name)
 {
+  if (name.empty()) return false;
+	
   switch (name[0])
   {
     case 'b':
@@ -76,6 +80,8 @@ inline bool is_statement(string name)
 
 inline TT statement_type(string name)
 {
+  if (name.empty()) return TT_ERROR;
+	
   switch (name[0])
   {
     case 'b':
