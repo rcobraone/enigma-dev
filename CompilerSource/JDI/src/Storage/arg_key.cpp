@@ -1,6 +1,8 @@
 #include <cstdio>
 #include <iostream>
 #include <cstddef>
+#include <memory>
+#include <utility>
 #include "arg_key.h"
 #include "definition.h"
 #include <System/builtins.h>
@@ -62,7 +64,7 @@ namespace jdi {
   bool arg_key::operator<(const arg_key& other) const {
     // cout << "Comparing (" << toString() << ") < (" << other.toString() << ")" << endl;
     {
-      ptrdiff_t l1 = other.endv - other.values, l2 = endv - values;
+      size_t l1 = other.size(), l2 = size();
       if (l1 != l2)
         return l1 > l2;
     }
@@ -212,28 +214,36 @@ namespace jdi {
     #endif
     
     const ref_stack::parameter_ct &p = ((ref_stack::node_func*)&n)->params;
-    values = new node[p.size()]; endv = values + p.size();
+    std::unique_ptr<node[]> storage(new node[p.size()]);
+    values = storage.get();
+    endv = values + p.size();
     for (size_t i = 0; i < p.size(); ++i)
       this->put_type(i, p[i]);
+    storage.release();     
   }
   /// Construct a copy.
-  arg_key::arg_key(const arg_key& other): values(new node[other.endv-other.values]) {
-    node *i = values;
-    for (node *j = other.values; j != other.endv; ++i, ++j)
-      *i = *j;
-    endv = i;
+  arg_key::arg_key(const arg_key& other): values(NULL), endv(NULL) {
+    const size_t count = other.size();
+    if (count == 0)
+      return;
+
+    std::unique_ptr<node[]> copied(new node[count]);
+
+    for (size_t i = 0; i < count; ++i)
+      copied[i] = other.values[i];
+
+    values = copied.release();
+    endv = values + count;
   }
   /// Just copy.
   arg_key &arg_key::operator=(const arg_key& other) {
     if (this == &other)
       return *this;
 	  
-    delete[] values;
-    values = new node[other.endv-other.values];
-    node *i = values;
-    for (node *j = other.values; j != other.endv; ++i, ++j)
-      *i = *j;
-    endv = i;
+    arg_key temp(other);
+    std::swap(values, temp.values);
+    std::swap(endv, temp.endv);
+    
     return *this;
   }
   /// Destruct, freeing items.
@@ -273,9 +283,17 @@ namespace jdi {
   }
   
   bool arg_key::node::is_abstract() const {
-    return type == AKT_FULLTYPE?
-      ft().def == abstract || !ft().def || (ft().def->flags & DEF_DEPENDENT)
-    : val().type == VT_DEPENDENT;
+    if (type == AKT_NONE)
+      return true;
+
+    if (type == AKT_FULLTYPE)
+      return ft().def == abstract || !ft().def ||
+             (ft().def->flags & DEF_DEPENDENT);
+
+    if (type == AKT_VALUE)
+      return val().type == VT_DEPENDENT;
+
+    return true;
   }
   
   arg_key::node::~node() {
@@ -287,8 +305,20 @@ namespace jdi {
   
   bool arg_key::node::operator!=(const node &n) const {
     if (type != n.type) return true;
-    if (type == AKT_FULLTYPE) return ft().def != abstract and n.ft().def != abstract and ft() != n.ft();
-    return val().type != VT_DEPENDENT && n.val().type != VT_DEPENDENT && val() != n.val();
+    if (type == AKT_NONE)
+      return false;
+
+    if (type == AKT_FULLTYPE)
+      return ft().def != abstract &&
+             n.ft().def != abstract &&
+             ft() != n.ft();
+
+    if (type == AKT_VALUE)
+      return val().type != VT_DEPENDENT &&
+             n.val().type != VT_DEPENDENT &&
+             val() != n.val();
+
+    return true;
   }
   
   arg_key::aug_value::aug_value(): value(), ast(NULL) {}

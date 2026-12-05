@@ -23,6 +23,8 @@
 #ifndef _ARG_KEY__H
 #define _ARG_KEY__H
 
+#include <cstddef>
+
 namespace jdi { class arg_key; }
 
 #include <Storage/definition_forward.h>
@@ -48,7 +50,7 @@ namespace jdi {
     /** Improvised C++ Union of full_type and value. */
     struct node {
       struct antialias {
-        char data[
+        alignas(full_type) alignas(aug_value) char data[
           (((sizeof(full_type) > sizeof(aug_value))? sizeof(full_type) : sizeof(aug_value)) + sizeof(char) - 1)
           /sizeof(char)
         ];
@@ -108,7 +110,9 @@ namespace jdi {
       /// Const end() equivalent.
       inline const node* end() const { return endv; }
       /// Return number of elements
-      inline size_t size() const { return endv - values; }
+      inline size_t size() const {
+        return values ? static_cast<size_t>(endv - values) : 0;
+      }
       /// Check if empty
       inline bool empty() const { return !size(); }
       
