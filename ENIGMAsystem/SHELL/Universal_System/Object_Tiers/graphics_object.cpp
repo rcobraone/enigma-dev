@@ -24,6 +24,7 @@
 #include "Universal_System/depth_draw.h"
 #include "graphics_object.h"
 
+#include <limits>
 #include <cmath.h>
 #include <floatcomp.h>
 
