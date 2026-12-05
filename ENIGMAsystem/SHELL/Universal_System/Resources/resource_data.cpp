@@ -89,7 +89,13 @@ variant script_execute(int scr, variant arg0, variant arg1, variant arg2, varian
 
 bool script_exists(int script)
 {
-    return (script >= 0 && size_t(script) < enigma::script_idmax && bool(enigma::callable_scripts[script].base));
+    if (script < 0)
+        return false;
+
+    const size_t index = static_cast<size_t>(script);
+    return index < enigma::script_idmax &&
+           index < enigma::callable_scripts.size() &&
+           enigma::callable_scripts[index].base != nullptr;
 }
 
 }
