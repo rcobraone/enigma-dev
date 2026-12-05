@@ -74,7 +74,10 @@ void CallBack::FrameOpen()
 
 void CallBack::AppendFrame(const char* text)
 {
-  static std::stringstream linestm;
+  thread_local std::stringstream linestm;
+  if (!text)
+    return;
+
   std::string line = text;
   if (!line.empty() && line.back() != '\n') {
     linestm << line;
@@ -104,11 +107,17 @@ void CallBack::SetProgress(int progress)
 
 void CallBack::SetProgressText(const char* text)
 {
-  progressMessage.set_message(text);
+  progressMessage.set_message(text ? text : "");
 }
 
 void CallBack::SetOutFile(const char* file)
 {
+  if (!file)
+    return;
+
+  if (outFile.is_open())
+    outFile.close();
+	
   outFile.open(file);
 }
 
