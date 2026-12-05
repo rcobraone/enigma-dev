@@ -22,6 +22,7 @@
 #ifndef ENIGMA_LANGUAGE_ADAPTER_H
 #define ENIGMA_LANGUAGE_ADAPTER_H
 
+#include <cstdio>
 #include <string>
 #include <vector>
 #include <map>

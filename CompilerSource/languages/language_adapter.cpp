@@ -23,8 +23,8 @@
 #include "language_adapter.h"
 language_adapter::~language_adapter() {}
 
-map<string,language_adapter*> languages;
-language_adapter *current_language;
+map<string, language_adapter*> languages;
+language_adapter* current_language = nullptr;
 string current_language_name;
 
-jdi::context *main_context = NULL;
+jdi::context* main_context = nullptr;
