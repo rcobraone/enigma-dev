@@ -23,6 +23,9 @@
 #define _QUICKVECTOR__H
 
 #include <cstdlib>
+#include <new>
+#include <limits>
+#include <cstddef>
 #include <General/debug_macros.h>
 
 /** Namespace holding specialized container data types designed to up speed or minimize allocation.
@@ -37,6 +40,9 @@ namespace quick {
     unsigned mysize;
     unsigned reserved;
   public:
+    vector(const vector&) = delete;
+    vector& operator=(const vector&) = delete;
+ 
     size_t size() const { return mysize; }
     tp &operator[](unsigned ind) { dbg_assert(ind < mysize); return *data[ind]; }
     const tp &operator[](unsigned ind) const { dbg_assert(ind < mysize); return *data[ind]; }
@@ -53,7 +59,7 @@ namespace quick {
       if (reserved <= chunksize) {
         data = (tp**)&statics;
         
-        if (vec.reserved < chunksize) {
+        if (vec.reserved <= chunksize) {
           tp *dsw;
           vec.data = (tp**)&vec.statics;
           for (int i = 0; i < chunksize; i++)
@@ -62,7 +68,7 @@ namespace quick {
         else for (int i = 0; i < chunksize; i++)
           statics[i] = vec.statics[i];
       }
-      else if (vec.reserved < chunksize) {
+      else if (vec.reserved <= chunksize) {
         vec.data = (tp**)&vec.statics;
         for (int i = 0; i < chunksize; i++)
           vec.statics[i] = statics[i];
@@ -74,22 +80,69 @@ namespace quick {
       }
     }
     
-    void enswap(tp &member)
+   void enswap(tp &member)
+{
+  if (mysize < reserved)
+  {
+    if (reserved > std::numeric_limits<unsigned>::max()
+                       - static_cast<unsigned>(chunksize))
+                       
+      throw std::bad_alloc();
+
+    const unsigned new_reserved =
+        reserved + static_cast<unsigned>(chunksize);
+
+    if (new_reserved >
+        std::numeric_limits<size_t>::max() / sizeof(tp*))
+      throw std::bad_alloc();
+
+    tp **new_data = NULL;
+
+    if (reserved <= chunksize)
     {
-      if (mysize < reserved) 
-      {
-        if (reserved <= chunksize) {
-          data = (tp**)malloc(sizeof(tp*)*(reserved += chunksize));
-          for (int i = 0; i < chunksize; i++) data[i] = statics[i];
-        }
-        else
-          data = (tp**)realloc(data,sizeof(tp*)*(reserved += chunksize));
-      }
-      data[mysize] = new tp();
-      data[mysize++]->swap(member);
+
+      new_data = static_cast<tp**>(
+          malloc(sizeof(tp*) * new_reserved));
+
+      if (!new_data)
+        throw std::bad_alloc();
+
+      for (unsigned i = 0; i < mysize; ++i)
+        new_data[i] = statics[i];
+
     }
+    else
+    {
+
+      new_data = static_cast<tp**>(
+          realloc(data, sizeof(tp*) * new_reserved));
+
+      if (!new_data)
+        throw std::bad_alloc();
+
+    }
+
+    data = new_data;
+    reserved = new_reserved;
+  }
+
+  tp *item = new tp();
+
+  try
+  {
+    item->swap(member);
+  }
+  catch (...)
+  {
+    delete item;
+    throw;
+  }
+
+  data[mysize] = item;
+  ++mysize;
+}
     
-    vector(): data((tp**)&statics), mysize(0), reserved(chunksize) {}
+    vector(): data((tp**)&statics), statics{}, mysize(0), reserved(chunksize) {}
     ~vector() {
       for (size_t i = 0; i < mysize; i++) delete data[i];
       if (reserved > chunksize) free(data);
