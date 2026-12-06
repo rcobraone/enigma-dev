@@ -21,8 +21,8 @@
  * JustDefineIt. If not, see <http://www.gnu.org/licenses/>.
 **/
 
-#ifndef _DEFINITION_FORWARD__H
-#define _DEFINITION_FORWARD__H
+#ifndef JDI_DEFINITION_FORWARD_H_INCLUDED
+#define JDI_DEFINITION_FORWARD_H_INCLUDED
 
 #include <map>
 #include <string>
