@@ -40,24 +40,29 @@ bool CreateDirectory(const fs::path &directory) {
 }
 
 bool CreateDirectoryRecursive(const fs::path &directory) {
-  std::stack<fs::path> dirs;
-  fs::path dir = directory;
-  while (directory.has_parent_path() && !FolderExists(dir.parent_path())) {
-    dir = dir.parent_path();
-    dirs.push(dir);
+  std::error_code ec;
+  fs::create_directories(directory, ec);
+
+  if (ec) {
+    std::cerr << "Failed to create directory "
+              << directory << ": " << ec.message() << std::endl;
+    return false;
   }
-  
-  while(!dirs.empty() && CreateDirectory(dirs.top())) {
-    dirs.pop();
+
+  if (!fs::is_directory(directory, ec) || ec) {
+    std::cerr << "Directory does not exist or is invalid: "
+              << directory << std::endl;
+    return false;
   }
-    
-  return dirs.empty();
+
+  return true;
 }
 
 fs::path InternalizeFile(const fs::path &file,
                          const fs::path &directory, const fs::path &egm_root) {
   const fs::path data = "data";
   std::error_code ec;
+  
   fs::path demistified = fs::canonical(fs::absolute(file), ec);
   if (ec) {
     std::cerr << "Failed to resolve \"" << file
@@ -65,18 +70,39 @@ fs::path InternalizeFile(const fs::path &file,
     return "";
   }
 
-  if (IsInside(demistified.string(), egm_root.string())) {
+  const fs::path canonical_root = fs::canonical(egm_root, ec);
+  if (ec) {
+    std::cerr << "Failed to resolve EGM root \""
+              << egm_root << "\": " << ec.message() << std::endl;
+    return "";
+  }
+
+  if (IsInside(demistified, canonical_root)) {
     return fs::relative(demistified, directory);
   }
+  
   if (!CreateDirectory(directory/data)) {
     std::cerr << "Failed to copy \"" << file
               << "\" into EGM: could not create output directory." << std::endl;
     return "";
   }
-  fs::path relative = data/file.filename();
+  const fs::path canonical_data = fs::canonical(directory/data, ec);
+  if (ec || !IsInside(canonical_data, canonical_root)) {
+    std::cerr << "Unsafe EGM data directory: "
+              << directory/data << std::endl;
+    return "";
+  }
 
-  std::error_code ec;
-  if (!fs::copy_file(file, directory/relative, ec)) {
+  const fs::path relative = data/demistified.filename();
+  const fs::path destination = canonical_data/demistified.filename();
+
+  if (!IsInside(destination, canonical_root)) {
+    std::cerr << "Destination escapes EGM root: "
+              << destination << std::endl;
+    return "";
+  }
+
+  if (!fs::copy_file(demistified, destination, ec)) {
     std::cerr << "Failed to copy \"" << file
               << "\" into EGM: " << ec.message() << std::endl;
     return "";
