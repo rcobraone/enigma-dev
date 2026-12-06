@@ -19,8 +19,8 @@
  * JustDefineIt. If not, see <http://www.gnu.org/licenses/>.
 **/
 
-#ifndef _FULL_TYPE__H
-#define _FULL_TYPE__H
+#ifndef JDI_FULL_TYPE_H_INCLUDED
+#define JDI_FULL_TYPE_H_INCLUDED
 
 namespace jdi {
   struct full_type;
@@ -31,8 +31,8 @@ namespace jdi {
 #include <Storage/definition_forward.h>
 #include <Storage/references.h>
 
-#ifndef _FULL_TYPE__H__DETAIL
-#define _FULL_TYPE__H__DETAIL
+#ifndef JDI_FULL_TYPE_H_DETAIL_INCLUDED
+#define JDI_FULL_TYPE_H_DETAIL_INCLUDED
 
 #include <string>
 

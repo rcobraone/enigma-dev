@@ -102,15 +102,26 @@ namespace jdi {
     definition *type = def; definition_typed *typed;
     if (!type)
       return *this;
+
+    unordered_set<const definition*> visited;
+    ref_stack reduced_refs(refs);
+    int reduced_flags = flags;
+       
     while ((type->flags & (DEF_TYPED | DEF_TYPENAME)) == (DEF_TYPED | DEF_TYPENAME) &&
        ((definition_typed*)type)->type &&
        ((definition_typed*)type)->type != type) {
+      if (!visited.insert(type).second)
+        return *this;
+		   
       typed = (definition_typed*)type;
       type = typed->type;
-      ref_stack app = typed->referencers;
-      refs.append_c(app);
-      flags |= typed->modifiers;
+      ref_stack app(typed->referencers);
+      reduced_refs.append_c(app);
+      reduced_flags |= typed->modifiers;
     }
+
+    refs.swap(reduced_refs);
+    flags = reduced_flags;   
     def = type;
     return *this;
   }
