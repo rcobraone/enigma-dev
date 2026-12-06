@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <cstddef>
 #include <memory>
@@ -198,18 +199,18 @@ namespace jdi {
   /// Construct with a size, reserving sufficient memory.
   arg_key::arg_key(size_t n): values(new node[n]), endv(values+n) {} // Word to the wise: Do not switch the order of this initialization.
   /// Construct from a ref_stack.
-  arg_key::arg_key(const ref_stack& rf) {
+  arg_key::arg_key(const ref_stack& rf): values(NULL), endv(NULL) {
     #ifdef DEBUG_MODE
       if (rf.empty()) {
         cerr << "Critical error." << endl;
-        asm("int3"); return;
+        std::abort();
       }
     #endif
     const ref_stack::node &n = rf.top();
     #ifdef DEBUG_MODE
       if (n.type != ref_stack::RT_FUNCTION) {
         cerr << "Critical error." << endl;
-        asm("int3"); return;
+        std::abort();
       }
     #endif
     
