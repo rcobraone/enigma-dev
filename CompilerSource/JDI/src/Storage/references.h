@@ -23,8 +23,8 @@
  * JustDefineIt. If not, see <http://www.gnu.org/licenses/>.
 **/
 
-#ifndef _REFERENCES__H
-#define _REFERENCES__H
+#ifndef JDI_REFERENCES_H_INCLUDED
+#define JDI_REFERENCES_H_INCLUDED
 #include <cstddef> 
 #include <string>
 #include "definition_forward.h"
@@ -214,8 +214,6 @@ namespace jdi {
 
 namespace jdi {
 
-
- };	
   /// Parameter storage type; contains type info and other important parameter info.
   struct ref_stack::parameter: full_type {
     bool variadic; ///< True if this parameter can be passed several values; in C/C++, this is mandated to be the last parameter.

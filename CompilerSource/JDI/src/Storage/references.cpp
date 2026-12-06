@@ -50,7 +50,7 @@ namespace jdi {
       ntop(NULL),
       nbottom(NULL),
       sz(0) {
-      swap(temp);
+      copy(rf);
   }
   ref_stack::~ref_stack() { clear(); }
   
@@ -457,7 +457,10 @@ ref_stack::node* ref_stack::node::duplicate() {
       doublecheck_size(i, j, true);
       if (i->type != j->type) return i->type < j->type;
       if (i->type == RT_ARRAYBOUND and i->arraysize() != j->arraysize()) return i->arraysize() < j->arraysize();
-      if (i->type == RT_FUNCTION and ((node_func*)i)->params != ((node_func*)j)->params) 
+      if (i->type == RT_FUNCTION &&
+          ((node_func*)i)->params != ((node_func*)j)->params) {
+        return ((node_func*)i)->params < ((node_func*)j)->params;
+      }
       if (i->type == RT_MEMBER_POINTER) {
         definition_class* lhs = ((node_memptr*)i)->member_of;
         definition_class* rhs = ((node_memptr*)j)->member_of;
@@ -474,7 +477,10 @@ ref_stack::node* ref_stack::node::duplicate() {
       doublecheck_size(i, j, false);
       if (i->type != j->type) return i->type > j->type;
       if (i->type == RT_ARRAYBOUND and i->arraysize() != j->arraysize()) return i->arraysize() > j->arraysize();
-      if (i->type == RT_FUNCTION and ((node_func*)i)->params != ((node_func*)j)->params) 
+      if (i->type == RT_FUNCTION &&
+          ((node_func*)i)->params != ((node_func*)j)->params) {
+        return ((node_func*)i)->params > ((node_func*)j)->params;
+      } 
       if (i->type == RT_MEMBER_POINTER) {
         definition_class* lhs = ((node_memptr*)i)->member_of;
         definition_class* rhs = ((node_memptr*)j)->member_of;
