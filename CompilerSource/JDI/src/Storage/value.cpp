@@ -27,7 +27,22 @@
 
 namespace jdi {
   value::value(): type(VT_NONE) { val.d = 0; }
-  value::value(const VT& t): type(t) { val.d = 0; }
+  value::value(const VT& t): type(t) {
+    switch (type) {
+      case VT_STRING:
+        val.s = nullptr;
+        break;
+      case VT_INTEGER:
+        val.i = 0;
+        break;
+      case VT_DOUBLE:
+      case VT_DEPENDENT:
+      case VT_NONE:
+      default:
+        val.d = 0.0;
+        break;
+    }
+  }
   value::value(double v): type(VT_DOUBLE)  { val.d = v; }
   value::value(long v):   type(VT_INTEGER) { val.i = v; }
   value::value(const char* v): type(VT_STRING) { val.s = v; }
@@ -40,9 +55,14 @@ namespace jdi {
   }
   value::value(const value& v): val(v.val), type(v.type) {
     if (type == VT_STRING) {
-      size_t l = strlen(val.s) + 1;
-      val.s = new char[l];
-      memcpy((void*)val.s, v.val.s, l);
+      if (v.val.s) {
+        size_t l = strlen(v.val.s) + 1;
+        char* copy = new char[l];
+        memcpy(copy, v.val.s, l);
+        val.s = copy;
+      } else {
+        val.s = nullptr;
+      }
     }
   }
 
@@ -68,7 +88,7 @@ namespace jdi {
     switch (type) {
       case VT_DOUBLE:    sprintf(buf, "%.32g", val.d); return buf;
       case VT_INTEGER:   sprintf(buf, "%ld", val.i);   return buf;
-      case VT_STRING:    return val.s;
+      case VT_STRING:    return val.s ? val.s : "";
       case VT_DEPENDENT: return "(<dependent value>)";
       case VT_NONE:      return "<nothing>";
       default:           return "<ERROR!>";
@@ -76,7 +96,7 @@ namespace jdi {
   }
   
   bool value::operator==(const value& other) const { if (type != other.type) return false;
-    switch (type) { case VT_DOUBLE: return fabs(val.d - other.val.d) <= DBL_EPSILON; case VT_INTEGER: return val.i == other.val.i; case VT_STRING: return !strcmp(val.s, other.val.s); case VT_DEPENDENT: case VT_NONE: default: return true; }
+    switch (type) { case VT_DOUBLE: return fabs(val.d - other.val.d) <= DBL_EPSILON; case VT_INTEGER: return val.i == other.val.i; case VT_STRING: return val.s == other.val.s || (val.s && other.val.s && strcmp(val.s, other.val.s) == 0); case VT_DEPENDENT: case VT_NONE: default: return true; }
   }
   bool value::operator!=(const value& other) const { if (type != other.type) return true;
     switch (type) { case VT_DOUBLE: return fabs(val.d - other.val.d) > DBL_EPSILON; case VT_INTEGER: return val.i != other.val.i; case VT_STRING: return strcmp(val.s, other.val.s); case VT_DEPENDENT: case VT_NONE: default: return false; }
