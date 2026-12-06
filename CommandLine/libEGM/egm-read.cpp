@@ -236,8 +236,14 @@ void EGMFileFormat::RecursivePackBuffer(google::protobuf::Message *m, int id,
 
   for (int i = 0; i < desc->field_count(); i++) {
     const google::protobuf::FieldDescriptor *field = desc->field(i);
-    const google::protobuf::OneofDescriptor *oneof = field->containing_oneof();
-    if (oneof && refl->HasOneof(*m, oneof)) continue;
+    const google::protobuf::OneofDescriptor *oneof =
+        field->containing_oneof();
+    if (oneof) {
+      const google::protobuf::FieldDescriptor *activeField =
+          refl->GetOneofFieldDescriptor(*m, oneof);
+      if (activeField && activeField != field)
+        continue;
+    }
     const google::protobuf::FieldOptions opts = field->options();
 
     std::string key = field->name();
@@ -454,9 +460,19 @@ bool EGMFileFormat::LoadResource(const fs::path& fPath, google::protobuf::Messag
     return false;    
   }
 
-  YAML::Node yaml = YAML::LoadFile(yamlFile.string());
+  try {
+    YAML::Node yaml = YAML::LoadFile(yamlFile.string());
 
-  RecursivePackBuffer(m, id, yaml, fPath, 0);
+    RecursivePackBuffer(m, id, yaml, fPath, 0);
+  } catch (const YAML::Exception& ex) {
+    errStream << "Error: failed to load resource YAML "
+              << yamlFile << ": " << ex.what() << std::endl;
+    return false;
+  } catch (const std::exception& ex) {
+    errStream << "Error: failed to load resource "
+              << fPath << ": " << ex.what() << std::endl;
+    return false;
+  }
 
   if (ext == ".rm") {
     LoadInstanceEDL(fPath, static_cast<buffers::resources::Room*>(m));
@@ -480,7 +496,8 @@ bool EGMFileFormat::LoadTree(const fs::path& fPath, YAML::Node yaml,
       const std::string name = n["folder"].as<std::string>();
       b->set_name(name);
       b->mutable_folder();
-      LoadTree(fPath.string() + "/" + name, n["contents"], b);
+      if (!LoadTree(fPath / name, n["contents"], b))
+        return false;
     } else {
       const std::string name = n["name"].as<std::string>();
       b->set_name(name);
@@ -497,7 +514,12 @@ bool EGMFileFormat::LoadTree(const fs::path& fPath, YAML::Node yaml,
         if (maxID[factory->second.type] < id)
           maxID[factory->second.type] = id;
 
-        LoadResource(fPath.string() + "/" + name + factory->second.ext, factory->second.func(b), id);
+        const fs::path resourcePath =
+            fPath / (name + factory->second.ext);
+
+        if (!LoadResource(resourcePath,
+                          factory->second.func(b), id))
+          return false;
       } else {
         buffer->mutable_unknown();
         errStream << "Warning: Unsupported resource type: " << n["type"] << std::endl;
@@ -542,13 +564,15 @@ bool EGMFileFormat::LoadDirectory(const fs::path& fPath, buffers::TreeNode* n,
 
       // If directory is resource
       auto factory = extFactoryMap.find(ext);
-      if (factory != extFactoryMap.end()) {
-        LoadResource(p.path(), factory->second.func(c), maxID.at(factory->second.type)++);
+        if (!LoadResource(p.path(), factory->second.func(c),
+                          maxID.at(factory->second.type)++))
+          return false;
         continue;
       }
 
       // If directory is just a folder
-      LoadDirectory(p, c, depth + 1);
+      if (!LoadDirectory(p.path(), c, depth + 1))
+        return false;
     } else { // is a file
       buffers::TreeNode* c = n->mutable_folder()->add_children();
       c->set_name(p.path().stem().string());
@@ -675,8 +699,28 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
     return LoadDirectory(egm_root, game_root, 0);
   // Load EGM with a tree file
   } else {
-    YAML::Node tree = YAML::LoadFile(egm_root.string() + "/tree.yaml");
-    return LoadTree(egm_root, tree["contents"], game_root);
+    const fs::path treeFile = egm_root / "tree.yaml";
+
+    try {
+      YAML::Node tree = YAML::LoadFile(treeFile.string());
+
+      if (!tree.IsMap() || !tree["contents"] ||
+          !tree["contents"].IsSequence()) {
+        errStream << "Error: invalid resource tree structure in "
+                  << treeFile << std::endl;
+        return false;
+      }
+
+      return LoadTree(egm_root, tree["contents"], game_root);
+    } catch (const YAML::Exception& ex) {
+      errStream << "Error: failed to parse resource tree "
+                << treeFile << ": " << ex.what() << std::endl;
+      return false;
+    } catch (const std::exception& ex) {
+      errStream << "Error: failed to load resource tree "
+                << treeFile << ": " << ex.what() << std::endl;
+      return false;
+    }
   }
 }
 
