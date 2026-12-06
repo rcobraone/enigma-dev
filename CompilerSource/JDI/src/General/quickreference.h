@@ -19,8 +19,8 @@
  * JustDefineIt. If not, see <http://www.gnu.org/licenses/>.
 **/
 
-#ifndef _QUICKREFERENCE__H
-#define _QUICKREFERENCE__H
+#ifndef JDI_QUICKREFERENCE_H_INCLUDED
+#define JDI_QUICKREFERENCE_H_INCLUDED
 
 namespace quick
 {
