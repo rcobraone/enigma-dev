@@ -92,10 +92,11 @@ namespace jdi {
     if (!ins.second) {
       if (implementation) {
         if (ins.first->second->implementation) {
-          herr->error("Reimplementation of function; old implementation discarded");
-          delete_function_implementation(ins.first->second->implementation);
-          FATAL_RETURN(NULL);
-          ins.first->second->implementation = implementation;
+          if (herr) {
+            herr->error("Reimplementation of function; new implementation discarded");
+          }
+          delete_function_implementation(implementation);
+          return NULL;
         }
         ins.first->second->implementation = implementation;
       }
@@ -168,7 +169,18 @@ namespace jdi {
   
   decpair definition_scope::declare_c_struct(string n, definition* def) {
     pair<defiter, bool> insp = c_structs.insert(pair<string,definition*>(n,def));
-    dec_order.push_back(new dec_order_defiter(insp.first));
+    if (insp.second) {
+      std::unique_ptr<dec_order_g> order(
+          new dec_order_defiter(insp.first));
+      try {
+        dec_order.push_back(order.get());
+      }
+      catch (...) {
+        c_structs.erase(insp.first);
+        throw;
+      }
+      order.release();
+    }
     return decpair(&insp.first->second, insp.second);
   }
   definition *definition_scope::look_up(string sname) {
@@ -428,20 +440,37 @@ namespace jdi {
       //cout << "Instantiating new " << name << "<" << key.toString() << "> (abstract: " << key.is_abstract() << ")" << endl;
       remap_set n;
       size_t ind = 0;
-      definition *ntemp = def->duplicate(n);
-      ntemp->name += "<" + key.toString() + ">";
-      if (ntemp->flags & DEF_CLASS)
-        ((definition_class*)ntemp)->instance_of = this;
-      else
-        cout << "Not a class lol" << endl;
-      ins.first->second = new instantiation();
-      ins.first->second->def = ntemp;
-      for (piterator it = params.begin(); it != params.end(); ++it) {
-        definition *ndef = key.new_definition(ind++, (*it)->name, this);
-        ins.first->second->parameter_defs.push_back(ndef);
-        n[*it] = ndef;
+      std::unique_ptr<instantiation> pending(new instantiation());
+
+      try {
+        std::unique_ptr<definition> ntemp(def->duplicate(n));
+        if (!ntemp)
+          throw std::bad_alloc();
+
+        ntemp->name += "<" + key.toString() + ">";
+        if (ntemp->flags & DEF_CLASS)
+          ((definition_class*)ntemp.get())->instance_of = this;
+        else
+          cout << "Not a class lol" << endl;
+
+        pending->def = ntemp.release();
+        ins.first->second = pending.get();
+
+        for (piterator it = params.begin(); it != params.end(); ++it) {
+          std::unique_ptr<definition> ndef(
+              key.new_definition(ind++, (*it)->name, this));
+          pending->parameter_defs.push_back(ndef.get());
+          n[*it] = ndef.release();
+        }
+
+        pending->def->remap(n, errc);
+        pending.release();
+      }
+      catch (...) {
+        ins.first->second = NULL;
+        instantiations.erase(ins.first);
+        throw;
       }     
-      ntemp->remap(n, errc);
     }
     
     definition *d = ins.first->second->def;
@@ -469,8 +498,13 @@ namespace jdi {
   arg_key spec_key::get_key(const arg_key &src_key)
   {
     arg_key res(ind_count);
-    for (size_t i = 0; i < ind_count; ++i)
-      res.put_node(i, src_key.begin()[arg_inds[i][1]]); // Copy the node from the first use
+    for (size_t i = 0; i < ind_count; ++i) {
+      if (!arg_inds[i] || *arg_inds[i] == 0 ||
+          static_cast<size_t>(arg_inds[i][1]) >= src_key.size()) {
+        return arg_key();
+      }
+      res.put_node(i, src_key.begin()[arg_inds[i][1]]);
+    }
     return res;
   }
   
@@ -598,8 +632,18 @@ namespace jdi {
   decpair definition_scope::declare(string n, definition* def) {
     inspair insp = members.insert(entry(n,def));
     if (insp.second &&
-        !(def && (def->flags & (DEF_CLASS | DEF_ENUM | DEF_UNION))))
-      dec_order.push_back(new dec_order_defiter(insp.first));
+        !(def && (def->flags & (DEF_CLASS | DEF_ENUM | DEF_UNION)))) {
+      std::unique_ptr<dec_order_g> order(
+          new dec_order_defiter(insp.first));
+      try {
+        dec_order.push_back(order.get());
+      }
+      catch (...) {
+        members.erase(insp.first);
+        throw;
+      }
+      order.release();
+    }
     return decpair(&insp.first->second, insp.second);
   }
   decpair definition_class::declare(string n, definition* def) {

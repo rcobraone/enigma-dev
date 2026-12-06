@@ -22,8 +22,8 @@
  * JustDefineIt. If not, see <http://www.gnu.org/licenses/>.
 **/
 
-#ifndef _DEFINITION__H
-#define _DEFINITION__H
+#ifndef JDI_DEFINITION_H_INCLUDED
+#define JDI_DEFINITION_H_INCLUDED
 
 #include <General/quickreference.h>
 #include "definition_forward.h"
@@ -45,6 +45,11 @@ using std::pair;
 #include <API/error_context.h>
 
 namespace jdi {
+	
+  using std::string;
+  using std::size_t;
+  using std::ptrdiff_t;
+
   /**
     @struct jdi::definition
     @brief  The class responsible for storing all parsed definitions.
