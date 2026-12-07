@@ -41,10 +41,15 @@ class EGMFileFormat : public FileFormat {
   // Reading ===================================================================
   bool LoadEGM(const fs::path& yamlFile, buffers::Game* game) const;
 
+  using ResourceIDMap =
+    std::map<buffers::TreeNode::TypeCase, int>;
+
   bool LoadTree(const fs::path& fPath, YAML::Node yaml,
-                buffers::TreeNode* buffer) const;
+              buffers::TreeNode* buffer,
+              ResourceIDMap& maxID) const;
+              
   bool LoadDirectory(const fs::path& fPath, buffers::TreeNode* n,
-                     int depth) const;
+                   int depth, ResourceIDMap& maxID) const;
   bool LoadResource(const fs::path& fPath, google::protobuf::Message *m,
                     int id) const;
   void RecursivePackBuffer(google::protobuf::Message *m, int id,
