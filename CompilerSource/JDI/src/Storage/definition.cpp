@@ -370,12 +370,7 @@ namespace jdi {
     key(x.key, false),
     filter(x.filter),
     spec_temp(new_spec_temp) {}
-
-   definition_template::specialization::specialization(
-    const specialization &x,
-    definition_template *st
-   ):
-  key(x.key, false), filter(x.filter), spec_temp(st) {}    
+  
   definition_template::specialization::~specialization() { delete spec_temp; }
   
   definition_tempparam::definition_tempparam(string p_name, definition_scope* p_parent, unsigned p_flags): definition_class(p_name, p_parent, p_flags | DEF_TEMPPARAM | DEF_DEPENDENT), default_assignment(NULL) {}
