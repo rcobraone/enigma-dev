@@ -631,7 +631,13 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
     return false;
   }
 
-  bool success = WriteNode(project->mutable_game()->mutable_root(), fName, abs_root, tree);
+  // Export a copy because WriteYaml and WriteRoom may normalize
+  // resource paths while preparing the EGM files.
+  Project exportProject = *project;
+
+  bool success = WriteNode(
+      exportProject.mutable_game()->mutable_root(),
+      fName, abs_root, tree);
 
   if (!success) return false;
 
@@ -648,7 +654,13 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
 }
 
 bool EGMFileFormat::DumpResource(TreeNode* res, const fs::path& fName) const {
-  return WriteRes(res, fName, fName);
+  if (res == nullptr) {
+    errStream << "Cannot dump a null resource." << std::endl;
+    return false;
+  }
+
+  TreeNode exportResource = *res;
+  return WriteRes(&exportResource, fName, fName);
 }
 
 } //namespace egm
