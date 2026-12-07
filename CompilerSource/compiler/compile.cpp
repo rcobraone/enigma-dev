@@ -103,11 +103,13 @@ inline void writef(float x, FILE *f) {
   fwrite(&x,4,1,f);
 }
 
-inline void write_desktop_entry(const std::filesystem::path& fname, const GameData& game) {
+inline bool write_desktop_entry(const std::filesystem::path& fname, const GameData& game) {
   std::ofstream wto;
   const buffers::resources::General &gameSet = game.settings.general();
 
   wto.open(fname/".desktop");
+  if (!wto.is_open()) return false;
+
   wto << "[Desktop Entry]\n";
   wto << "Type=Application\n";
   wto << "Version="
@@ -126,18 +128,25 @@ inline void write_desktop_entry(const std::filesystem::path& fname, const GameDa
   wto << "Categories=Game;\n";
   wto << "MimeType=application/octet-stream;\n";
   wto.close();
+  if (!wto) return false;
 
   #if CURRENT_PLATFORM_ID != OS_WINDOWS
-  chmod((fname/".desktop").u8string().c_str(), S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH);
+  if (chmod((fname/".desktop").u8string().c_str(),
+            S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH) != 0) {
+    return false;
+  }
   #endif
+  return true;
 }
 
-inline void write_exe_info(const std::filesystem::path& codegen_directory, const GameData &game) {
+inline bool write_exe_info(const std::filesystem::path& codegen_directory, const GameData &game) {
   std::ofstream wto;
   const buffers::resources::General &gameSet = game.settings.general();
   const string &gloss_version = game.settings.info().version();
 
   wto.open((codegen_directory/"Preprocessor_Environment_Editable/Resources.rc").u8string().c_str(),ios_base::out);
+  if (!wto.is_open()) return false;
+  
   wto << license;
   wto << "#include <windows.h>\n";
   if (!gameSet.game_icon().empty()) {
@@ -165,13 +174,14 @@ inline void write_exe_info(const std::filesystem::path& codegen_directory, const
       << "VALUE \"Translation\", 0x409, 1252\n"
       << "END\nEND";
   wto.close();
+  return static_cast<bool>(wto);
 }
 
 #define irrr() if (res) { idpr("Error occurred; see scrollback for details.",-1); return res; }
 
 static int write_res_helper(FILE* gameModule, int& resourceblock_start, const GameData &game) {
   // Start by setting off our location with a DWord of NULLs
-  if (fwrite("\0\0\0", 1, 4, gameModule) != 1) {
+  if (fwrite("\0\0\0", 1, 4, gameModule) != 4) {
     fclose(gameModule);
    return 1;
   }
@@ -227,6 +237,17 @@ static int write_res_helper(FILE* gameModule, int& resourceblock_start, const Ga
   return res;
 }
 
+static FILE* open_resource_file(
+    const std::filesystem::path& path,
+    bool append
+) {
+#if CURRENT_PLATFORM_ID == OS_WINDOWS
+  return _wfopen(path.c_str(), append ? L"ab" : L"wb");
+#else
+  return fopen(path.c_str(), append ? "ab" : "wb");
+#endif
+}
+
 DLLEXPORT int compileEGMf(deprecated::JavaStruct::EnigmaStruct *es, const char* exe_filename, int mode) {
   return current_language->compile(GameData(es, &current_language->event_data()),
                                    exe_filename, mode);
@@ -266,42 +287,58 @@ template<typename T> void write_resource_meta(ofstream &wto, const char *kind, v
   wto << "namespace enigma { size_t " << kind << "_idmax = " << max << "; }\n\n";
 }   
  
-void wite_asset_enum(const std::filesystem::path& fName) {
+bool wite_asset_enum(const std::filesystem::path& fName) {
+
   std::ofstream wto;
-  wto.open(fName.u8string().c_str());
-  
-  wto<< "#ifndef ASSET_ENUM_H\n#define ASSET_ENUM_H\n\n";
-  
+  wto.open(fName.u8string().c_str(), std::ios::out | std::ios::trunc);
+
+  if (!wto.is_open()) {
+    return false;
+  }
+
+  wto << "#ifndef ASSET_ENUM_H\n#define ASSET_ENUM_H\n\n";
+
   wto << "namespace enigma_user {\n\nenum AssetType : int {\n";
-  
-  // ""any" needs to be added manually
+
+  // "any" needs to be added manually.
   wto << "  asset_any = -2,\n";
-  
+
   buffers::TreeNode tn;
   google::protobuf::Message *m = &tn;
   const google::protobuf::Descriptor *desc = m->GetDescriptor();
+
   for (int i = 0; i < desc->field_count(); i++) {
     const google::protobuf::FieldDescriptor *field = desc->field(i);
-    if (field->containing_oneof() && field->cpp_type() == google::protobuf::FieldDescriptor::CppType::CPPTYPE_MESSAGE)
-      // NOTE: -1 because protobutt doesn't allow index 0 and we're trying to match GM's values 
-      wto << "  asset_" << field->name() << " = " << field->number()-1 <<  "," << std::endl;
+
+    if (field->containing_oneof() &&
+        field->cpp_type() ==
+        google::protobuf::FieldDescriptor::CppType::CPPTYPE_MESSAGE) {
+      wto << "  asset_" << field->name()
+          << " = " << field->number() - 1 << ",\n";
+    }
   }
-  
-  // This one doesn't really exist but added for GM compatibility
+
   wto << "  asset_tileset = asset_background\n";
   wto << "};\n\n}\n\n";
-  
+
   wto << "namespace enigma {\n\nstatic const enigma_user::AssetType assetTypes[] = {\n";
-  
+
   for (int i = 0; i < desc->field_count(); i++) {
     const google::protobuf::FieldDescriptor *field = desc->field(i);
-    if (field->containing_oneof() && field->cpp_type() == google::protobuf::FieldDescriptor::CppType::CPPTYPE_MESSAGE)
-      wto << "  enigma_user::asset_" << field->name() << "," << std::endl;
+
+    if (field->containing_oneof() &&
+        field->cpp_type() ==
+        google::protobuf::FieldDescriptor::CppType::CPPTYPE_MESSAGE) {
+      wto << "  enigma_user::asset_" << field->name() << ",\n";
+
+    }
   }
-  
+
   wto << "};\n\n}\n\n#endif\n";
-  
+
   wto.close();
+
+  return !wto.fail();
 }
     
 template<typename T> void write_asset_map(std::string& str, const vector<T>& resources, const std::string& type) {
@@ -418,7 +455,15 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
     make += "-j" + num_make_jobs + " ";
 
   	edbg << "Full command line: " << compilerInfo.MAKE_location << " " << make << flushl;
-    e_execs(compilerInfo.MAKE_location,make);
+    const int rebuild_result =
+        e_execs(compilerInfo.MAKE_location, make);
+
+    if (rebuild_result != 0) {
+      edbg << "Clean operation failed with code "
+           << rebuild_result << flushl;
+      idpr("Cleaning failed.", -1);
+      return E_ERROR_BUILD;
+    }
 
     edbg << "Done.\n" << flushl;
   	idpr("Done.", 100);
@@ -541,14 +586,32 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
 
   idpr("Adding resources...",90);
   std::filesystem::path desstr = "./ENIGMAsystem/SHELL/design_game" + compilerInfo.exe_vars["BUILD-EXTENSION"];
+
+  if (mode != emode_design &&
+      (exe_filename == nullptr || *exe_filename == '\0')) {
+    user << "Invalid executable output path." << flushl;
+    idpr("Executable output path is missing.", -1);
+    return E_ERROR_BUILD;
+  }
+  
   std::filesystem::path gameFname =
       mode == emode_design ? desstr : std::filesystem::path(exe_filename); // We will be using this first to write, then to run
 
   edbg << "Writing executable information and resources." << flushl;
-  if (compilerInfo.target_platform == "Windows")
-    write_exe_info(codegen_directory, game);
-  else if (compilerInfo.target_platform == "Linux" && mode == emode_compile)
-    write_desktop_entry(gameFname, game);
+  if (compilerInfo.target_platform == "Windows") {
+    if (!write_exe_info(codegen_directory, game)) {
+      user << "Failed to write Windows resource file (Resources.rc)." << flushl;
+      idpr("Failed to write Windows resources.", -1);
+      return E_ERROR_BUILD;
+    }
+  }
+  else if (compilerInfo.target_platform == "Linux" && mode == emode_compile) {
+    if (!write_desktop_entry(gameFname, game)) {
+      user << "Failed to write Linux desktop entry." << flushl;
+      idpr("Failed to write desktop entry.", -1);
+      return E_ERROR_BUILD;
+    }
+  }
 
   edbg << "Writing modes and settings" << flushl;
   wto.open((codegen_directory/"Preprocessor_Environment_Editable/GAME_SETTINGS.h").u8string().c_str(),ios_base::out);
@@ -612,7 +675,11 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
   write_resource_meta(wto,       "room", game.rooms, false);
   
   // asset_get_index/type map
-  wite_asset_enum(codegen_directory/"AssetEnum.h");
+if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
+  user << "Failed to write AssetEnum.h." << flushl;
+  idpr("Failed to generate asset enumeration.", -1);
+  return E_ERROR_BUILD;
+}
   
   wto << "#include \"AssetEnum.h\"\n";
   wto << "namespace enigma {\n\n";
@@ -639,6 +706,11 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
   wto << "\n\n}\n";
   wto.close();
 
+  if (!wto) {
+    user << "Failed to write IDE_EDIT_resourcenames.h." << flushl;
+    idpr("Failed to generate resource names.", -1);
+    return E_ERROR_BUILD;
+  }
 
   //NEXT FILE ----------------------------------------
   //Timelines: Defines "moment" lookup structures for timelines.
@@ -668,17 +740,26 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
     wto <<"}\n"; //namespace
   }
   wto.close();
+  
+  if (!wto) {
+    user << "Failed to write IDE_EDIT_timelines.h." << flushl;
+    idpr("Failed to generate timeline information.", -1);
+    return E_ERROR_BUILD;
+  }
 
 
   idpr("Performing Secondary Parsing and Writing Globals",25);
 
   edbg << "Linking globals and ambiguous variables" << flushl;
   res = current_language->link_globals(game, state);
+  irrr();
+
   res = current_language->link_ambiguous(game, state);
   irrr();
 
   edbg << "Running Secondary Parse Passes" << flushl;
   res = current_language->compile_parseSecondary(state);
+  irrr();
 
   state.used_events = ListUsedEvents(state.parsed_objects, event_data());
 
@@ -741,27 +822,35 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
   // need to write res file before compile for android
   if (resfile != "$exe")
   {
-    auto resname = resfile.u8string();
-    auto respath = resfile.parent_path().u8string();
-   
+ std::string resname = resfile.u8string();
+ size_t p;
 
-    std::error_code e_execs;
-    std::filesystem::create_directories(resfile.parent_path(), e_execs);
-    if (e_execs) {
-      user << "Failed to create resource directory, `" << respath
-           << "`: " << e_execs.message() << flushl;
-      idpr("Failed to create resource directory.", -1);
-      return 12;
-    }
-   
-    const std::string game_filename = gameFname.u8string();
-    size_t p;
-    while ((p = resname.find("$exe")) != string::npos)
-      resname.replace(p, 4, game_filename);
-    while ((p = resname.find("$game")) != string::npos)
-      resname.replace(p, 5, game_filename);
-      
-    gameModule = fopen(resname.c_str(),"wb");
+ while ((p = resname.find("$exe")) != string::npos)
+   resname.replace(p, 4, game_filename);
+
+ while ((p = resname.find("$game")) != string::npos)
+   resname.replace(p, 5, game_filename);
+
+ const std::filesystem::path resource_path =
+     std::filesystem::u8path(resname);
+
+ const std::filesystem::path resource_directory =
+     resource_path.parent_path();
+
+ if (!resource_directory.empty()) {
+   std::error_code ec;
+   std::filesystem::create_directories(resource_directory, ec);
+
+   if (ec) {
+     user << "Failed to create resource directory, `"
+          << resource_directory.u8string()
+          << "`: " << ec.message() << flushl;
+     idpr("Failed to create resource directory.", -1);
+     return 12;
+   }
+ }
+
+ gameModule = open_resource_file(resource_path, false);
     if (!gameModule) {
       user << "Failed to write resources to compiler-specified file, `" << resname << "`. Write permissions to valid path?" << flushl;
       idpr("Failed to write resources.",-1); return 12;
@@ -837,7 +926,13 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
       idpr("Failed to create compiler log.", -1);
       return E_ERROR_BUILD;
     }
-    fclose(redir);
+    if (fclose(redir) != 0) {
+      user << "Failed to close compiler log file, `"
+           << redirfile.u8string() << "`." << flushl;
+      ide_output_redirect_reset();
+      idpr("Failed to close compiler log.", -1);
+      return E_ERROR_BUILD;
+    }
 
 
     // Redirect it
@@ -868,14 +963,16 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
 
   if (resfile == "$exe")
   {
-    gameModule = fopen(gameFname.u8string().c_str(),"ab");
+    gameModule = open_resource_file(gameFname, true);
     if (!gameModule) {
       user << "Failed to append resources to the game. Did compile actually succeed?" << flushl;
       idpr("Failed to add resources.",-1); return 12;
     }
 
     if (fseek(gameModule, 0, SEEK_END) != 0) {
-      fclose(gameModule);
+  if (fclose(gameModule) != 0) {
+    return 1;
+  }
       idpr("Failed to seek in game module.", -1);
       return 13;
     }
@@ -891,6 +988,7 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
 
     if (resourceblock_start < 128) {
       user << "Compiled game is clearly not a working module; cannot continue" << flushl;
+      fclose(gameModule);
       idpr("Failed to add resources.",-1); return 13;
     }
 
@@ -909,45 +1007,44 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
     // in compile mode it is the same as program_directory, or where the (*.exe executable) is located.
     // The working_directory global is set in the main() of each platform using the platform specific function.
     // This the exact behaviour of GM8.1
-    std::vector<char> prevdir(size_t(4096));
-    string newdir = game.filename.empty() ? exe_filename : game.filename;
++   string newdir = game.filename;
+    if (newdir.empty() && exe_filename != nullptr) {
+      newdir = exe_filename;
+    }
 
     if (newdir.empty()) {
       user << "Cannot determine game working directory." << flushl;
       idpr("Invalid game executable path.", -1);
       return E_ERROR_BUILD;
     }
-    #if CURRENT_PLATFORM_ID == OS_WINDOWS
-      if (newdir[0] == '/' || newdir[0] == '\\') {
-        newdir = newdir.substr(1, newdir.size());
-      }
-    #endif
-    newdir = newdir.substr( 0, newdir.find_last_of( "\\/" ));
 
-    #if CURRENT_PLATFORM_ID == OS_WINDOWS
-    GetCurrentDirectory( 4096, prevdir.data() );
-    //Windows
-    if (!SetCurrentDirectoryA(newdir.c_str())) {
-      user << "Failed to change game working directory to `"
-           << newdir << "`" << flushl;
-      return E_ERROR_BUILD;
+    const std::filesystem::path game_path(newdir);
+    std::filesystem::path game_working_directory =
+        game_path.parent_path();
+
+    if (game_working_directory.empty()) {
+      game_working_directory = ".";
     }
-    #else
-    if (!getcwd(prevdir.data(), prevdir.size())) {
+
+    std::error_code path_error;
+    const std::filesystem::path previous_directory =
+        std::filesystem::current_path(path_error);
+
+    if (path_error) {
       user << "Failed to determine current working directory."
            << flushl;
       idpr("Failed to determine working directory.", -1);
       return E_ERROR_BUILD;
     }
     
-    //Linux
-    if (chdir(newdir.c_str()) != 0) {
+    std::filesystem::current_path(game_working_directory, path_error);
+    if (path_error) {
       user << "Failed to change working directory to `"
-           << newdir << "`." << flushl;
+           << game_working_directory.u8string()
+           << "`: " << path_error.message() << flushl;
       idpr("Failed to change working directory.", -1);
       return E_ERROR_BUILD;
     }
-    #endif
 
     string rprog = compilerInfo.exe_vars["RUN-PROGRAM"], rparam = compilerInfo.exe_vars["RUN-PARAMS"];
     rprog = string_replace_all(rprog,"$game",gameFname.u8string());
@@ -956,12 +1053,14 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
     int gameres = e_execs(rprog, rparam);
     user << "\n\nGame returned " << gameres << "\n";
 
-    // Restore the compilers original working directory.
-    #if CURRENT_PLATFORM_ID == OS_WINDOWS
-    SetCurrentDirectory(prevdir.data());
-    #else
-    chdir(prevdir.data());
-    #endif
+    // Restore the compiler's original working directory.
+    std::filesystem::current_path(previous_directory, path_error);
+    if (path_error) {
+      user << "WARNING: Failed to restore original working directory: "
+           << path_error.message() << flushl;
+      idpr("Failed to restore working directory.", -1);
+      return E_ERROR_BUILD;
+    }
   }
 
   idpr("Done.", 100);
