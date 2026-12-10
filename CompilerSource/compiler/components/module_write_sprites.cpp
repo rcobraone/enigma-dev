@@ -42,32 +42,40 @@ using namespace std;
 
 #include "backend/ideprint.h"
 
-inline void writei(int x, FILE *f) {
-  fwrite(&x,4,1,f);
+inline bool writei(int x, FILE *f) {
+  return f != nullptr && fwrite(&x, sizeof(x), 1, f) == 1;
 }
 
 #include "languages/lang_CPP.h"
 int lang_CPP::module_write_sprites(const GameData &game, FILE *gameModule)
 {
+  if (gameModule == nullptr) return 1;
+	
   // Now we're going to add sprites
   edbg << game.sprites.size() << " Adding Sprites to Game Module: " << flushl;
 
   //Magic Number
-  fwrite("SPR ",4,1,gameModule);
+  if (fwrite("SPR ", 4, 1, gameModule) != 1) return 1;
 
   //Indicate how many
-  int sprite_count = game.sprites.size();
-  fwrite(&sprite_count,4,1,gameModule);
+  if (game.sprites.size() >
+      static_cast<size_t>(std::numeric_limits<int>::max())) {
+    return 14;
+  }
+
+  const int sprite_count = static_cast<int>(game.sprites.size());
+  if (!writei(sprite_count, gameModule)) return 1;
+
 
   int sprite_maxid = 0;
-  for (int i = 0; i < sprite_count; i++)
+  for (size_t i = 0; i < game.sprites.size(); ++i)
     if (game.sprites[i].id() > sprite_maxid)
       sprite_maxid = game.sprites[i].id();
   fwrite(&sprite_maxid,4,1,gameModule);
 
   for (int i = 0; i < sprite_count; i++)
   {
-    writei(game.sprites[i].id(), gameModule); //id
+    if (!writei(game.sprites[i].id(), gameModule)) return 1;
 
     // Track how many subImages we're copying
     const size_t sub_count = game.sprites[i].image_data.size();
@@ -79,7 +87,7 @@ int lang_CPP::module_write_sprites(const GameData &game, FILE *gameModule)
     const int subCount = static_cast<int>(sub_count);
 
     int swidth = 0, sheight = 0;
-    for (int ii = 0; ii < subCount; ii++)
+    for (size_t ii = 0; ii < sub_count; ++ii)
     {
       if (!swidth and !sheight) {
         swidth =  game.sprites[i].image_data[ii].width;
@@ -91,28 +99,46 @@ int lang_CPP::module_write_sprites(const GameData &game, FILE *gameModule)
         return 14;
       }
     }
-    if (!(swidth and sheight and subCount)) {
+    if (swidth <= 0 || sheight <= 0 || subCount == 0) {
       user << "Subimages of sprite `" << game.sprites[i].name << "' have zero size." << flushl;
       return 14;
     }
 
-    writei(swidth, gameModule); //width
-    writei(sheight,gameModule); //height
-    writei(game.sprites[i]->origin_x(),  gameModule); // xorig
-    writei(game.sprites[i]->origin_y(),  gameModule); // yorig
-    writei(game.sprites[i]->bbox_top(),    gameModule); // BBox Top
-    writei(game.sprites[i]->bbox_bottom(), gameModule); // BBox Bottom
-    writei(game.sprites[i]->bbox_left(),   gameModule); // BBox Left
-    writei(game.sprites[i]->bbox_right(),  gameModule); // BBox Right
-    writei(game.sprites[i]->bbox_mode(),   gameModule); // BBox Mode
-    writei(game.sprites[i]->shape(),    gameModule); // Mask shape
 
-    writei(subCount,gameModule); //subimages
+    // The module format stores the uncompressed RGBA size as an int.
+    const size_t max_size =
+        static_cast<size_t>(std::numeric_limits<int>::max());
 
-    for (int ii = 0;ii < subCount; ii++)
+    if (static_cast<size_t>(swidth) > max_size / 4 ||
+        static_cast<size_t>(sheight) >
+            max_size / (static_cast<size_t>(swidth) * 4)) {
+      user << "Sprite `" << game.sprites[i].name
+           << "' dimensions exceed the game module format limits." << flushl;
+      return 14;
+    }
+
+    const int unpacked_size =
+        static_cast<int>(static_cast<size_t>(swidth) *
+                         static_cast<size_t>(sheight) * 4);
+
+    if (!writei(swidth, gameModule) ||
+        !writei(sheight, gameModule) ||
+        !writei(game.sprites[i]->origin_x(), gameModule) ||
+        !writei(game.sprites[i]->origin_y(), gameModule) ||
+        !writei(game.sprites[i]->bbox_top(), gameModule) ||
+        !writei(game.sprites[i]->bbox_bottom(), gameModule) ||
+        !writei(game.sprites[i]->bbox_left(), gameModule) ||
+        !writei(game.sprites[i]->bbox_right(), gameModule) ||
+        !writei(game.sprites[i]->bbox_mode(), gameModule) ||
+        !writei(game.sprites[i]->shape(), gameModule) ||
+        !writei(subCount, gameModule)) {
+      return 1;
+    }
+
+    for (size_t ii = 0; ii < sub_count; ++ii)
     {
       //strans = game.sprites[i].image_data[ii].transColor, fwrite(&idttrans,4,1,exe); //Transparent color
-      writei(swidth * sheight * 4, gameModule); // size when unpacked
+      if (!writei(unpacked_size, gameModule)) return 1;
       const size_t pixel_size =
           game.sprites[i].image_data[ii].pixels.size();
       if (pixel_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
@@ -121,10 +147,12 @@ int lang_CPP::module_write_sprites(const GameData &game, FILE *gameModule)
              << "' is too large for the game module format." << flushl;
         return 14;
       }
-      writei(static_cast<int>(pixel_size), gameModule);  // size
-      fwrite(game.sprites[i].image_data[ii].pixels.data(), 1,
-             pixel_size, gameModule);  // data
-      writei(0,gameModule);
+      if (!writei(static_cast<int>(pixel_size), gameModule)) return 1;
+      if (pixel_size != 0 &&
+          fwrite(game.sprites[i].image_data[ii].pixels.data(), 1,
+                 pixel_size, gameModule) != pixel_size) return 1;
+
+      if (!writei(0, gameModule)) return 1;
     }
   }
 
