@@ -30,7 +30,9 @@
 #include <cstdint>
 #include <vector>
 #include <set>
-
+#include <limits>
+#include <stdexcept>
+#include <system_error>
 #include <cstdlib>     /* srand, rand */
 #include <ctime>       /* time */
 
@@ -52,23 +54,65 @@ static const std::string gmk_data = "gmk_data";
 
 static vector<std::string> tempFilesCreated;
 static bool atexit_tempdata_cleanup_registered = false;
-static void atexit_tempdata_cleanup() {
-  for (const std::filesystem::path &tempFile : tempFilesCreated) {
-    if (tempFile.parent_path().u8string().find(gmk_data) != std::string::npos)
-      DeleteFolder(tempFile.parent_path());
-    else if (std::filesystem::is_regular_file(tempFile)) DeleteFile(tempFile);
+
+static void removeTempFileIfRegular(
+    const std::filesystem::path& path
+) noexcept {
+  std::error_code ec;
+  const auto status = std::filesystem::symlink_status(path, ec);
+
+  if (ec || !std::filesystem::is_regular_file(status))
+    return;
+
+  std::filesystem::remove(path, ec);
+}
+
+static void atexit_tempdata_cleanup() noexcept {
+  for (const std::string& tempFile : tempFilesCreated) {
+    removeTempFileIfRegular(
+        std::filesystem::path(tempFile)
+    );
   }
+  tempFilesCreated.clear();
 }
 
-void writeTempDataFile(const std::filesystem::path& write_fname, char *bytes, size_t length) {
-  CreateDirectoryRecursive(write_fname);
-  std::fstream fs(write_fname, std::fstream::out | std::fstream::binary);
-  if (!fs.is_open()) return;
-  fs.write(bytes, length);
+void writeTempDataFile(
+    const std::filesystem::path& write_fname,
+    char* bytes,
+    size_t length
+) {
+  if (length > 0 && bytes == nullptr)
+    throw std::invalid_argument("Null temporary file buffer");
+
+  if (length > static_cast<size_t>(
+          std::numeric_limits<std::streamsize>::max()))
+    throw std::length_error("Temporary file is too large");
+
+  std::ofstream fs(
+      write_fname,
+      std::ios::out | std::ios::binary | std::ios::trunc
+  );
+
+  if (!fs.is_open())
+    throw std::runtime_error("Cannot open temporary file");
+
+  if (length > 0)
+    fs.write(bytes, static_cast<std::streamsize>(length));
+
+  fs.flush();
+  if (!fs)
+    throw std::runtime_error("Failed writing temporary file");
+
   fs.close();
+  if (fs.fail())
+    throw std::runtime_error("Failed closing temporary file");
 }
 
-void writeTempDataFile(const std::filesystem::path& write_fname, std::unique_ptr<char[]> bytes, size_t length) {
+void writeTempDataFile(
+    const std::filesystem::path& write_fname,
+    std::unique_ptr<char[]> bytes,
+    size_t length
+) {
   writeTempDataFile(write_fname, bytes.get(), length);
 }
 
@@ -191,21 +235,53 @@ void writeTempBMPFile(const std::filesystem::path& write_fname, std::unique_ptr<
   CreateDirectoryRecursive(write_fname);
   libpng_encode32_file(rgba.data(), w, h, write_fname.u8string().c_str());
 }
+void writeTempBGRAFile(
+    const std::filesystem::path& write_fname,
+    std::unique_ptr<char[]> bytes,
+    size_t length,
+    size_t width,
+    size_t height) {
+  if (!bytes || width == 0 || height == 0) {
+    errStream << "Invalid BGRA image buffer or dimensions" << std::endl;
+    return;
+  }
 
-void writeTempBGRAFile(const std::filesystem::path& write_fname, std::unique_ptr<char[]> bytes, size_t width, size_t height) {
-  auto bgra = reinterpret_cast<unsigned char*>(bytes.get()); // all of the following logic expects unsigned
+  constexpr size_t channels = 4;
+  if (width > std::numeric_limits<size_t>::max() / channels) {
+    errStream << "BGRA image width overflow" << std::endl;
+    return;
+  }
 
-  for (unsigned y = 0; y < height; y++) {
-    for (unsigned x = 0; x < width; x++) {
-      unsigned pos = width * 4 * y + 4 * x;
-      unsigned char temp = bgra[pos + 2];
-      bgra[pos + 2] = bgra[pos + 0];
-      bgra[pos + 0] = temp;
+  const size_t rowSize = width * channels;
+  if (height > std::numeric_limits<size_t>::max() / rowSize) {
+    errStream << "BGRA image height overflow" << std::endl;
+    return;
+  }
+
+  const size_t requiredSize = rowSize * height;
+  if (requiredSize > length ||
+      width > std::numeric_limits<unsigned>::max() ||
+      height > std::numeric_limits<unsigned>::max()) {
+    errStream << "Invalid BGRA image size" << std::endl;
+    return;
+  }
+
+  auto bgra = reinterpret_cast<unsigned char*>(bytes.get());
+  for (size_t y = 0; y < height; ++y) {
+    for (size_t x = 0; x < width; ++x) {
+      const size_t pos = rowSize * y + channels * x;
+      const unsigned char temp = bgra[pos + 2];
+      bgra[pos + 2] = bgra[pos];
+      bgra[pos] = temp;
     }
   }
 
   CreateDirectoryRecursive(write_fname);
-  libpng_encode32_file(bgra, width, height, write_fname.u8string().c_str());
+  libpng_encode32_file(
+      bgra,
+      static_cast<unsigned>(width),
+      static_cast<unsigned>(height),
+      write_fname.u8string().c_str());
 }
 
 class Decoder {
@@ -227,25 +303,30 @@ class Decoder {
   }
 
   void processTempFileFutures() {
-    for (auto &tempFilePair : tempFileFuturesCreated) {
+    for (auto& tempFilePair : tempFileFuturesCreated) {
       try {
         tempFilePair.first.get();
+        tempFilesCreated.push_back(
+            tempFilePair.second.u8string()
+        );        
       } catch (const std::exception& ex) {
         errStream << "Failed to write GMK temporary file '"
                   << tempFilePair.second << "': "
                   << ex.what() << std::endl;
-        continue;
+        removeTempFileIfRegular(tempFilePair.second);
+      } catch (...) {
+        errStream << "Unknown error while writing GMK temporary file: "
+                  << tempFilePair.second << std::endl;
+        removeTempFileIfRegular(tempFilePair.second);
       }
-		
-      tempFilePair.second.append(tempFilePair.second.u8string());
-      tempFilesCreated.push_back(tempFilePair.second.u8string());
     }
+    tempFileFuturesCreated.clear();
   }
 
   void beginInflate() {
   const int rawLength = read4();
   if (rawLength < 0) {
-    failed = true
+    failed = true;
     errStream << "Invalid negative GMK compressed section length: "
               << rawLength << std::endl;
     zlibBuffer.reset();
@@ -282,19 +363,22 @@ class Decoder {
   }
 
   int read() {
-    int byte, pos = in.tellg();
+    int byte = 0;
+    int pos = 0;
     if (zlibBuffer) {
-    if (zlibPos >= zlibSize) {
-      failed = true;
-      return 0;
-    }
-    if (length > zlibSize - zlibPos) {
-      failed = true;
-      return;
-    }		
+      if (zlibPos >= zlibSize) {
+        failed = true;
+        return 0;
+      }		
       pos = zlibStart + zlibPos;
       byte = static_cast<unsigned char>(zlibBuffer[zlibPos++]);
     } else {
+      const auto streamPos = in.tellg();
+      if (streamPos == std::istream::pos_type(-1)) {
+        failed = true;
+        return 0;
+      }
+      pos = static_cast<int>(streamPos);		
       byte = in.get();
     }
 
@@ -313,39 +397,76 @@ class Decoder {
   // guaranteed, but order of evaluation is not
 
   int read2() {
-    int one = read(), two = read();
+    const int one = read();
+    if (failed) return 0;
+
+    const int two = read();
+    if (failed) return 0;
+
     const uint32_t value =
-        static_cast<uint32_t>(one & 0xFF) |
-        (static_cast<uint32_t>(two & 0xFF) << 8);
-    return static_cast<int>(static_cast<int16_t>(value));
+        static_cast<uint32_t>(one) |
+        (static_cast<uint32_t>(two) << 8);
+
+    return (value & 0x8000u)
+        ? static_cast<int>(value) - 0x10000
+        : static_cast<int>(value);
   }
 
   int read3() {
-    int one = read(), two = read(), three = read();
-    const uint32_t value =
-        static_cast<uint32_t>(one & 0xFF) |
-        (static_cast<uint32_t>(two & 0xFF) << 8) |
-        (static_cast<uint32_t>(three & 0xFF) << 16);
-    return static_cast<int>(value);
+    const int one = read();
+    if (failed) return 0;
+
+    const int two = read();
+    if (failed) return 0;
+
+    const int three = read();
+    if (failed) return 0;
+
+    return one | (two << 8) | (three << 16);
   }
 
   int read4() {
-    int one = read(), two = read(), three = read(), four = read();
+    const uint32_t one = static_cast<uint32_t>(read());
+    if (failed) return 0;
+
+    const uint32_t two = static_cast<uint32_t>(read());
+    if (failed) return 0;
+
+    const uint32_t three = static_cast<uint32_t>(read());
+    if (failed) return 0;
+
+    const uint32_t four = static_cast<uint32_t>(read());
+    if (failed) return 0;
+
     const uint32_t value =
-        static_cast<uint32_t>(one & 0xFF) |
-        (static_cast<uint32_t>(two & 0xFF) << 8) |
-        (static_cast<uint32_t>(three & 0xFF) << 16) |
-        (static_cast<uint32_t>(four & 0xFF) << 24);
-    return static_cast<int32_t>(value);
+        (one & 0xFFu) |
+        ((two & 0xFFu) << 8) |
+        ((three & 0xFFu) << 16) |
+        ((four & 0xFFu) << 24);
+
+    if (value <= static_cast<uint32_t>(
+            std::numeric_limits<int32_t>::max())) {
+      return static_cast<int>(value);
+    }
+
+    return -1 - static_cast<int>(
+        std::numeric_limits<uint32_t>::max() - value);
   }
 
   bool readBool() {
-    return read4();
+    const int value = read4();
+    if (failed) return false;
+    return value != 0;
   }
 
   void read(char* bytes, size_t length, size_t off=0) {
     int pos = in.tellg();
     if (zlibBuffer) {
+      if (zlibPos > zlibSize ||
+          length > zlibSize - zlibPos) {
+        failed = true;
+        return;
+      }		
       pos = zlibStart + zlibPos;
       memcpy(bytes, zlibBuffer.get() + zlibPos, length);
       zlibPos += length;
@@ -372,67 +493,144 @@ class Decoder {
   }
 
   std::string readStr() {
-    const int length = read4();
-    if (length < 0) {
+    constexpr size_t MAX_GMK_STRING_SIZE =
+        64u * 1024u * 1024u;
+
+    const int rawLength = read4();
+    if (failed || rawLength < 0) {
       failed = true;
-      errStream << "Invalid negative GMK string length: "
+      errStream << "Invalid GMK string length" << std::endl;
+      return {};
+    }
+
+    const size_t length = static_cast<size_t>(rawLength);
+    if (length > MAX_GMK_STRING_SIZE) {
+      failed = true;
+      errStream << "GMK string exceeds maximum allowed size: "
                 << length << std::endl;
       return {};
     }
-    std::unique_ptr<char[]> bytes = read(static_cast<size_t>(length));
-  if (failed || !bytes)
-      return {};
-    return std::string(bytes.get(), static_cast<size_t>(length));
+
+    if (length == 0) return {};
+
+    std::unique_ptr<char[]> bytes = read(length);
+    if (failed || !bytes) return {};
+
+    return std::string(bytes.get(), length);
   }
 
-    double readD() {
-    union { char bytes[8]; double dbl; } data;
-    read(data.bytes, 8);
-    return data.dbl;
+  double readD() {
+    static_assert(sizeof(double) == 8,
+                  "GMK requires 64-bit double");
+    static_assert(std::numeric_limits<double>::is_iec559,
+                  "GMK requires IEEE-754 double");
+
+    unsigned char bytes[8] = {};
+    read(reinterpret_cast<char*>(bytes), sizeof(bytes));
+    if (failed) return 0.0;
+
+    uint64_t bits = 0;
+    for (unsigned int i = 0; i < 8; ++i) {
+      bits |= static_cast<uint64_t>(bytes[i]) << (i * 8);
+    }
+
+    double value = 0.0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
   }
 
-    std::unique_ptr<char[]> decompress(size_t &length, size_t off=0) {
-    std::unique_ptr<char[]> src = read(length, off);
-    if (failed)
-      return nullptr;
+  std::unique_ptr<char[]> decompress(size_t &length, size_t off = 0) {
+    constexpr size_t MAX_DECOMPRESSED_SIZE =
+        512u * 1024u * 1024u;
 
-    z_stream zs = {}; // zero-initialize
-    if (inflateInit(&zs) != Z_OK) {
-      errStream << "Failed to initialize zlib inflate" << std::endl;
+    if (failed || off != 0 ||
+        length > MAX_DECOMPRESSED_SIZE ||
+        length > static_cast<size_t>(
+            std::numeric_limits<uInt>::max())) {
+      failed = true;
+      errStream << "Invalid or oversized GMK compressed input"
+                << std::endl;
       return nullptr;
     }
 
-    zs.next_in = (Bytef*)src.get();
-    zs.avail_in = (uInt)length;
+    std::unique_ptr<char[]> src = read(length);
+    if (failed || !src) return nullptr;
 
-    int ret;
-    char outbuffer[32768];
-    std::string outstring;
+    z_stream zs = {};
+    const int initResult = inflateInit(&zs);
 
-    // get the decompressed bytes blockwise using repeated calls to inflate
-    do {
-      zs.next_out = reinterpret_cast<Bytef*>(outbuffer);
-      zs.avail_out = sizeof(outbuffer);
+    if (initResult != Z_OK) {
+      failed = true;
+      errStream << "Failed to initialize zlib inflate: "
+                << initResult << std::endl;
+      return nullptr;
+    }
 
-      ret = inflate(&zs, 0);
-
-      if (outstring.size() < zs.total_out) {
-          outstring.append(outbuffer, zs.total_out - outstring.size());
+    struct InflateGuard {
+      z_stream* stream;
+      ~InflateGuard() {
+        inflateEnd(stream);
       }
-    } while (ret == Z_OK);
+    } guard{&zs};
 
-    inflateEnd(&zs);
+    zs.next_in = reinterpret_cast<Bytef*>(src.get());
+    zs.avail_in = static_cast<uInt>(length);
 
-    if (ret != Z_STREAM_END) { // an error occurred that was not EOF
-      errStream << "There was an error with code '" << ret << "' while using zlib to decompress data" << std::endl;
+    std::vector<char> output;
+    char outbuffer[32768];
+    int ret = Z_OK;
+
+    while (ret == Z_OK) {
+      zs.next_out = reinterpret_cast<Bytef*>(outbuffer);
+      zs.avail_out = static_cast<uInt>(sizeof(outbuffer));
+
+      const uInt previousInput = zs.avail_in;
+      ret = inflate(&zs, Z_NO_FLUSH);
+
+      const size_t produced =
+          sizeof(outbuffer) - zs.avail_out;
+
+      if (produced > MAX_DECOMPRESSED_SIZE - output.size()) {
+        failed = true;
+        errStream << "GMK decompressed data exceeds maximum allowed size"
+                  << std::endl;
+        return nullptr;
+      }
+
+      output.insert(output.end(), outbuffer, outbuffer + produced);
+
+      if (ret == Z_STREAM_END) break;
+
+      if (ret != Z_OK) {
+        failed = true;
+        errStream << "ZLIB decompression failed with code: "
+                  << ret << std::endl;
+        return nullptr;
+      }
+
+      if (produced == 0 && previousInput == zs.avail_in) {
+        failed = true;
+        errStream << "ZLIB decompression made no progress"
+                  << std::endl;
+        return nullptr;
+      }
+    }
+
+    if (ret != Z_STREAM_END) {
+      failed = true;
+      errStream << "Incomplete GMK compressed data"
+                << std::endl;
       return nullptr;
     }
 
-    length = outstring.size();
-    auto bytes = make_unique<char[]>(length);
-    memcpy(bytes.get(), outstring.c_str(), length);
+    length = output.size();
+    auto result = std::make_unique<char[]>(length);
 
-    return bytes;
+    if (length > 0) {
+      memcpy(result.get(), output.data(), length);
+    }
+
+    return result;
   }
 
   void readData(const std::filesystem::path& write_fname, bool compressed=false) {
@@ -474,10 +672,48 @@ class Decoder {
     readZlibImage(TempFileName(gmk_data), transparent);
   }
 
-  void readBGRAImage(const std::filesystem::path& write_fname = TempFileName(gmk_data), size_t width=0, size_t height=0) {
-    size_t length = read4();
+  void readBGRAImage(
+      const std::filesystem::path& write_fname = TempFileName(gmk_data),
+      size_t width = 0,
+      size_t height = 0) {
+    const int rawLength = read4();
+    if (failed || rawLength < 0 || width == 0 || height == 0) {
+      failed = true;
+      errStream << "Invalid BGRA image length or dimensions" << std::endl;
+      return;
+    }
+
+    constexpr size_t channels = 4;
+    constexpr size_t MAX_BGRA_IMAGE_SIZE = 512u * 1024u * 1024u;
+
+    if (width > std::numeric_limits<size_t>::max() / channels) {
+      failed = true;
+      return;
+    }
+
+    const size_t rowSize = width * channels;
+    if (height > std::numeric_limits<size_t>::max() / rowSize) {
+      failed = true;
+      return;
+    }
+
+    const size_t requiredSize = rowSize * height;
+    const size_t length = static_cast<size_t>(rawLength);
+
+    if (requiredSize > MAX_BGRA_IMAGE_SIZE ||
+        length > MAX_BGRA_IMAGE_SIZE ||
+        length < requiredSize) {
+      failed = true;
+      errStream << "Invalid or oversized BGRA image data" << std::endl;
+      return;
+    }
+
     std::unique_ptr<char[]> bytes = read(length);
-    if (bytes) threadTempFileWrite(writeTempBGRAFile, write_fname, write_fname, std::move(bytes), width, height);
+    if (failed || !bytes) return;
+
+    threadTempFileWrite(
+        writeTempBGRAFile, write_fname, write_fname,
+        std::move(bytes), length, width, height);
   }
 
   void setSeed(int seed) {
