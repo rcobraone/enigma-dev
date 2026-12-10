@@ -73,22 +73,6 @@ bool IsSafeResourceName(const std::string &name) {
   if (name.empty() || name == "." || name == "..")
     return false;
 
-  if (name.find_first_of("/\\:") != std::string::npos)
-    return false;
-
-  if (name.find('\0') != std::string::npos)
-    return false;
-
-  if (name.back() == '.' || name.back() == ' ')
-    return false;
-
-  return true;
-}
-
-bool IsSafeResourceName(const std::string &name) {
-  if (name.empty() || name == "." || name == "..")
-    return false;
-
   if (name.find_first_of("<>:\"/\\|?*") != std::string::npos)
     return false;
 
@@ -116,7 +100,7 @@ bool IsSafeResourceName(const std::string &name) {
     const std::string prefix = stem.substr(0, 3);
     const char digit = stem[3];
 
-+   if ((prefix == "COM" || prefix == "LPT") &&
+   if ((prefix == "COM" || prefix == "LPT") &&
         digit >= '1' && digit <= '9')
       return false;
   }
@@ -203,7 +187,12 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m)
   }  
   if (std::ofstream out{(dir/"properties.yaml").string()}) {
     out << yaml.c_str();
-    if (!out) return false;
+    out.flush();
+    if (!out) {
+      errStream << "Failed to write properties file "
+                << dir/"properties.yaml" << std::endl;
+      return false;
+    }
   } else {
     errStream << "Failed to open resource properties file "
               << dir/"properties.yaml" << " for write!" << std::endl;
@@ -215,28 +204,58 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m)
 
 bool WriteScript(string fName, const buffers::resources::Script &scr) {
 
-  if (std::ofstream fout{fName}) {
-    fout << scr.code();
-    return static_cast<bool>(fout);
+  std::ofstream fout{fName};
+  if (!fout) {
+    errStream << "Failed to open script "
+              << fName << " for write." << std::endl;
+    return false;
   }
-  errStream << "Failed to open script " << fName << " for write" << std::endl;
-  return false;
+
+  fout << scr.code();
+  fout.flush();
+  if (!fout) {
+    errStream << "Failed to write script "
+              << fName << std::endl;
+    return false;
+  }
+
+  return true;
 }
 
 bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
 
-  if (std::ofstream vout{fName + ".vert"}) {
-    vout << shdr.vertex_code();
-    if (!vout) return false;
-    
-    if (std::ofstream fout{fName + ".frag"}) {
-      fout << shdr.fragment_code();
-      return static_cast<bool>(fout);
-    }
+  const string vertexFile = fName + ".vert";
+  const string fragmentFile = fName + ".frag";
+
+  std::ofstream vout{vertexFile};
+  if (!vout) {
+    errStream << "Failed to open vertex shader "
+              << vertexFile << std::endl;
+    return false;
+  }
+  
+  vout << shdr.vertex_code();
+  if (!vout) {
+    errStream << "Failed to write vertex shader "
+              << vertexFile << std::endl;
+    return false;
   }
 
-  errStream << "Failed to open shader " << fName << " for write" << std::endl;
-  return false;
+  std::ofstream fout{fragmentFile};
+  if (!fout) {
+    errStream << "Failed to open fragment shader "
+              << fragmentFile << std::endl;
+    return false;
+  }
+
+  fout << shdr.fragment_code();
+  if (!fout) {
+    errStream << "Failed to write fragment shader "
+              << fragmentFile << std::endl;
+    return false;
+  }
+
+  return true;
 }
 
 template<typename T>
@@ -348,7 +367,12 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
   yaml << YAML::EndMap;
   if (std::ofstream out{(dir/"properties.yaml").string()}) {
     out << yaml.c_str();
-    if (!out) return false;
+    out.flush();
+    if (!out) {
+      errStream << "Failed to write room properties file "
+                << dir/"properties.yaml" << std::endl;
+      return false;
+    }
   } else {
     errStream << "Failed to open resource properties file "
               << dir/"properties.yaml" << " for write!" << std::endl;
@@ -528,12 +552,6 @@ bool EGMFileFormat::WriteNode(buffers::TreeNode* folder, string dir,
 
       std::string type = type2name(child->type_case());
 
-      if (!egm_internal::IsSafeResourceName(child->name())) {
-        errStream << "Error: invalid resource name: "
-                  << child->name() << std::endl;
-        return false;
-      }
-
       if (type != "folder") {
         tree << YAML::BeginMap;
         tree << YAML::Key << "name" << child->name();
@@ -611,20 +629,21 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
                    std::ios::out | std::ios::trunc | std::ios::binary);
   if (!bin) {
     errStream << "Failed to open protobuf backup file "
-              << fName + "/protobuf.bin" << " for write!" << std::endl;
+              << projectRoot / "protobuf.bin"
+              << " for write!" << std::endl;
     return false;
   }
 
   if (!project->SerializeToOstream(&bin)) {
     errStream << "Failed to write protobuf backup file "
-              << fName + "/protobuf.bin" << "!" << std::endl;
+              << projectRoot / "protobuf.bin"
+              << "!" << std::endl;
     return false;
   }
 
   YAML::Emitter tree;
-
   std::error_code ec;
-  fs::path abs_root = fs::canonical(fs::absolute(fName), ec);
+  fs::path abs_root = fs::canonical(fs::absolute(projectRoot), ec);
   if (ec) {
     errStream << "Failed to resolve EGM root "
               << fName << ": " << ec.message() << std::endl;
@@ -637,7 +656,7 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
 
   bool success = WriteNode(
       exportProject.mutable_game()->mutable_root(),
-      fName, abs_root, tree);
+      abs_root.string(), abs_root, tree);
 
   if (!success) return false;
 
