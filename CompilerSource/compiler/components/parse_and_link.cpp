@@ -241,12 +241,7 @@ int lang_CPP::compile_parseAndLink(const GameData &game, CompileState &state) {
 
   //Done with scripts and timelines.
 
-  // Index object ids by name for lookup for collision event name->integer
-  //TODO: could be merged with parsed_objects lookup below
-  map<string, int> object_name_ids;
-  for (const auto &object : game.objects)
-    object_name_ids[object.name] = object.id();
-
+  // Index parsed objects by name for lookup from instance object_types.
   edbg << game.objects.size() << " Objects:\n";
   for (const auto &object : game.objects) {
     if (object->egm_events_size() == 0 &&
@@ -273,7 +268,6 @@ int lang_CPP::compile_parseAndLink(const GameData &game, CompileState &state) {
 
     edbg << " " << object.name << ": " << object->legacy_events().size() << " events: " << flushl;
 
-    }
     for (const auto& event : object->egm_events()) {
         // For each individual event (like begin_step) in the main event (Step), parse the code
         ParsedEvent &pev = pob->all_events.emplace_back(evdata_.get_event(event), pob);
@@ -304,6 +298,7 @@ int lang_CPP::compile_parseAndLink(const GameData &game, CompileState &state) {
 
         edbg << " Done." << flushl;
     }
+   }
   }
 
   // Index parsed objects by name for lookup from instance object_types.
