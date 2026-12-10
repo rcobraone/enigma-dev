@@ -33,9 +33,20 @@ string StripPath(string fName) {
 }
 
 bool CreateDirectory(const fs::path &directory) {
-  errc ec;
-  if (fs::create_directory(directory, ec) || !ec) return true;
-  std::cerr << "Failed to create directory " << directory << std::endl;
+  std::error_code ec;
+
+  if (fs::create_directory(directory, ec))
+    return true;
+
+  if (!ec && fs::is_directory(directory, ec) && !ec)
+    return true;
+
+  std::cerr << "Failed to create directory "
+            << directory;
+
+  if (ec)
+    std::cerr << ": " << ec.message();
+  std::cerr << std::endl;
   return false;
 }
 
@@ -78,7 +89,16 @@ fs::path InternalizeFile(const fs::path &file,
   }
 
   if (IsInside(demistified, canonical_root)) {
-    return fs::relative(demistified, directory);
+    const fs::path relative = fs::relative(
+        demistified, directory, ec);
+
+    if (ec) {
+      std::cerr << "Failed to create relative path for \""
+                << file << "\": " << ec.message() << std::endl;
+      return "";
+    }
+
+    return relative;
   }
   
   if (!CreateDirectory(directory/data)) {
@@ -126,7 +146,15 @@ fs::path TempFileName(const string &pattern) {
 }
 
 void DeleteFile(const fs::path &fName) {
-  std::remove(fName.u8string().c_str());
+  std::error_code ec;
+
+  fs::remove(fName, ec);
+
+  if (ec) {
+    std::cerr << "Failed to remove file \""
+              << fName << "\": "
+              << ec.message() << std::endl;
+  }
 }
 
 void DeleteFolder(const fs::path &fName) {
