@@ -85,21 +85,37 @@ static inline void populate_texture(const FontData& font, pvrect* boxes,
 
 int lang_CPP::module_write_fonts(const GameData &game, FILE *gameModule)
 {
+  if (gameModule == nullptr) {
+    return 1;
+  }
+	
   // Now we're going to add backgrounds
   edbg << game.fonts.size() << " Adding Fonts to Game Module: " << flushl;
 
+  if (game.fonts.size() >
+      static_cast<size_t>(std::numeric_limits<int>::max())) {
+    return 14;
+  }
+
   //Magic Number
-  fwrite("FNT ",4,1,gameModule);
+  if (fwrite("FNT ", 4, 1, gameModule) != 1) {
+    return 1;
+  }
 
   //Indicate how many
-  int font_count = game.fonts.size();
-  writei(font_count,gameModule);
+  const int font_count = static_cast<int>(game.fonts.size());
+  writei(font_count, gameModule);
 
   // For each included font
   for (const auto &font : game.fonts) {
     cout << "Iterating included fonts..." << endl;
     // Simple allocations and initializations
-    int gc = font->glyphs().size();
+    const size_t glyph_count = font->glyphs().size();
+    if (glyph_count >
+        static_cast<size_t>(std::numeric_limits<int>::max())) {
+      return 14;
+    }
+    const int gc = static_cast<int>(glyph_count);
 
     pvrect* boxes = new pvrect[gc];
 
@@ -135,10 +151,17 @@ int lang_CPP::module_write_fonts(const GameData &game, FILE *gameModule)
         ii++;
       else
       {
-        w > h ? h <<= 1 : w <<= 1,
+        // Keep dimensions and w*h within the signed int range.
+        if ((w > h && h > std::numeric_limits<int>::max() / 2) ||
+            (w <= h && w > std::numeric_limits<int>::max() / 2)) {
+          delete[] boxes;
+          return 14;
+        }
+
+        w > h ? h <<= 1 : w <<= 1;
         rectplane = expand(rectplane, w, h);
         printf("Expanded to %d by %d\n", w, h);
-        if (!w or !h) {
+        if (w <= 0 || h <= 0) {
           delete[] boxes;
           return -1;
         }
@@ -148,16 +171,26 @@ int lang_CPP::module_write_fonts(const GameData &game, FILE *gameModule)
     cout << "Finished packing font stuff." << endl;
 
     GlyphTextureRect *glyphtexc = new GlyphTextureRect[gc];
+    
+    if (h <= 0 || w <= 0 ||
+        w > std::numeric_limits<int>::max() / h) {
+      delete[] glyphtexc;
+      delete[] boxes;
+      return 14;
+    }
+
+    const size_t texture_size =
+        static_cast<size_t>(w) * static_cast<size_t>(h);
 
     cout << "Generating font map and metrics..." << endl; {
-      unsigned char *bigtex = new unsigned char[w * h];
+      unsigned char *bigtex = new unsigned char[texture_size];
 
       cout << "Allocated a big texture. Moving font into it..." << endl;
       populate_texture(font, boxes, glyphtexc, bigtex, w, h);
 
       writei(font.id(), gameModule);
       writei(w,gameModule), writei(h, gameModule);
-      fwrite(bigtex, 1, w * h, gameModule);
+      fwrite(bigtex, 1, texture_size, gameModule);
       fwrite("done", 1, 4, gameModule);
 
       delete[] bigtex;
@@ -185,9 +218,20 @@ int lang_CPP::module_write_fonts(const GameData &game, FILE *gameModule)
 
 
     fwrite("endf",1,4,gameModule);
+
+    // Detect failed writes before releasing the font buffers.
+    if (ferror(gameModule)) {
+      delete[] glyphtexc;
+      delete[] boxes;
+      return 1;
+    }
+    
     cout << "Wrote all data for font " << font.id() << endl;
     delete[] glyphtexc;
     delete[] boxes;
+  }
+  if (ferror(gameModule)) {
+    return 1;
   }
 
   edbg << "Done writing fonts." << flushl;
