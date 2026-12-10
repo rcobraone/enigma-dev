@@ -95,7 +95,85 @@ static std::string cpp_string_literal(const std::string& value)
   result.push_back('"');
   return result;
 }
+static std::string desktop_entry_string(const std::string& value)
+{
+  std::string result;
+  result.reserve(value.size());
 
+  for (const unsigned char c : value)
+  {
+    switch (c)
+    {
+      case '\\': result += "\\\\"; break;
+      case '\n': result += "\\n"; break;
+      case '\r': result += "\\r"; break;
+      case '\t': result += "\\t"; break;
+      default:
+        if (c >= 0x20 && c != 0x7f)
+          result.push_back(static_cast<char>(c));
+        break;
+    }
+  }
+
+  return result;
+}
+
+static std::string desktop_exec_argument(const std::string& value)
+{
+  std::string result;
+  result.reserve(value.size() + 2);
+  result.push_back('"');
+
+  for (const char c : value)
+  {
+    switch (c)
+    {
+      case '\\': result += "\\\\"; break;
+      case '"':  result += "\\\""; break;
+      case '`':  result += "\\`"; break;
+      case '$':  result += "\\$"; break;
+      case '%':  result += "%%"; break;
+      default:   result.push_back(c); break;
+    }
+  }
+
+  result.push_back('"');
+  return result;
+}
+
+static std::string rc_string_literal(const std::string& value)
+{
+  static const char octal[] = "01234567";
+  std::string result;
+  result.reserve(value.size() + 2);
+  result.push_back('"');
+
+  for (const unsigned char c : value)
+  {
+    switch (c)
+    {
+      case '\\': result += "\\\\"; break;
+      case '"':  result += "\\\""; break;
+      case '\n': result += "\\n"; break;
+      case '\r': result += "\\r"; break;
+      case '\t': result += "\\t"; break;
+      default:
+        if (c < 0x20 || c == 0x7f)
+        {
+          result.push_back('\\');
+          result.push_back(octal[(c >> 6) & 7]);
+          result.push_back(octal[(c >> 3) & 7]);
+          result.push_back(octal[c & 7]);
+        }
+        else
+          result.push_back(static_cast<char>(c));
+        break;
+    }
+  }
+
+  result.push_back('"');
+  return result;
+}
 inline void writei(int x, FILE *f) {
   fwrite(&x,4,1,f);
 }
@@ -107,7 +185,8 @@ inline bool write_desktop_entry(const std::filesystem::path& fname, const GameDa
   std::ofstream wto;
   const buffers::resources::General &gameSet = game.settings.general();
 
-  wto.open(fname/".desktop");
+  const std::filesystem::path desktop_file = fname / ".desktop";
+  wto.open(desktop_file, std::ios::out | std::ios::trunc);
   if (!wto.is_open()) return false;
 
   wto << "[Desktop Entry]\n";
@@ -117,22 +196,27 @@ inline bool write_desktop_entry(const std::filesystem::path& fname, const GameDa
         << gameSet.version_minor()   << "."
         << gameSet.version_release() << "."
         << gameSet.version_build()   << "\n";
-  wto << "Name=" << fname.u8string() << "\n";
-  wto << "Comment=" << gameSet.description() << "\n";
+  wto << "Name=" << desktop_entry_string(fname.u8string()) << "\n";
+  wto << "Comment=" << desktop_entry_string(gameSet.description()) << "\n";
   wto << "Path=.\n";
-  wto << "Exec=./" << fname.u8string() << "\n";
+  wto << "Exec="
+      << desktop_exec_argument("./" + fname.u8string()) << "\n";
   //NOTE: Due to security concerns linux doesn't allow releative paths for icons
   // hardcoding icon because relative paths search /usr/share/icons and full paths aren't portable
   wto << "Icon=applications-games-symbolic.svg\n";
   wto << "Terminal=false\n"; //TODO: Add setting for this in ide
   wto << "Categories=Game;\n";
   wto << "MimeType=application/octet-stream;\n";
+  wto.flush();
+  if (!wto) {
+    wto.close();
+    return false;
+  }
   wto.close();
   if (!wto) return false;
-
   #if CURRENT_PLATFORM_ID != OS_WINDOWS
-  if (chmod((fname/".desktop").u8string().c_str(),
-            S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH) != 0) {
+  if (chmod(desktop_file.u8string().c_str(),
+             S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH) != 0) {
     return false;
   }
   #endif
@@ -149,9 +233,10 @@ inline bool write_exe_info(const std::filesystem::path& codegen_directory, const
   
   wto << license;
   wto << "#include <windows.h>\n";
-  if (!gameSet.game_icon().empty()) {
-    wto << "IDI_MAIN_ICON ICON          \""
-        << string_replace_all(gameSet.game_icon(),"\\","/")  << "\"\n";
+    wto << "IDI_MAIN_ICON ICON "
+        << rc_string_literal(
+            string_replace_all(gameSet.game_icon(), "\\", "/"))
+        << "\n";
   }
   wto << "VS_VERSION_INFO VERSIONINFO\n";
   for (const char *v : vector<const char*>{"FILEVERSION ", "PRODUCTVERSION "}) {
@@ -163,13 +248,20 @@ inline bool write_exe_info(const std::filesystem::path& codegen_directory, const
   }
   wto << "BEGIN\n" << "BLOCK \"StringFileInfo\"\n"
       << "BEGIN\n" << "BLOCK \"040904E4\"\n" << "BEGIN\n"
-      << "VALUE \"CompanyName\",         \"" << gameSet.company() << "\"\n"
-      << "VALUE \"FileDescription\",     \"" << gameSet.description() << "\"\n"
-      << "VALUE \"FileVersion\",         \"" << gloss_version << "\\0\"\n"
-      << "VALUE \"ProductName\",         \"" << gameSet.product() << "\"\n"
-      << "VALUE \"ProductVersion\",      \"" << gloss_version << "\\0\"\n"
-      << "VALUE \"LegalCopyright\",      \"" << gameSet.copyright() << "\"\n"
-      << "VALUE \"OriginalFilename\",    \"" << string_replace_all(game.filename,"\\","/") << "\"\n"
+      << "VALUE \"CompanyName\", "
+      << rc_string_literal(gameSet.company()) << "\n"
+      << "VALUE \"FileDescription\", "
+      << rc_string_literal(gameSet.description()) << "\n"
+      << "VALUE \"FileVersion\", "
+      << rc_string_literal(gloss_version + std::string(1, '\0')) << "\n"
+      << "VALUE \"ProductName\", "
+      << rc_string_literal(gameSet.product()) << "\n
+      << "VALUE \"ProductVersion\", "
+      << rc_string_literal(gloss_version + std::string(1, '\0')) << "\n"
+      << "VALUE \"LegalCopyright\", "
+      << rc_string_literal(gameSet.copyright()) << "\n"
+      << "VALUE \"OriginalFilename\", "
+      << rc_string_literal(string_replace_all(game.filename, "\\", "/")) << "\n"
       << "END\nEND\nBLOCK \"VarFileInfo\"\nBEGIN\n"
       << "VALUE \"Translation\", 0x409, 1252\n"
       << "END\nEND";
@@ -232,7 +324,12 @@ static int write_res_helper(FILE* gameModule, int& resourceblock_start, const Ga
   // Close the game module; we're done adding resources
   idpr("Closing game module and running if requested.",99);
   edbg << "Closing game module and running if requested." << flushl;
-  fclose(gameModule);
+  if (fclose(gameModule) != 0) {
+    edbg << "Failed to close game module after writing resources."
+         << flushl;
+    idpr("Failed to finalize game module.", -1);
+    return 1;
+  }
 
   return res;
 }
@@ -419,8 +516,8 @@ std::set<EventGroupKey> ListUsedEvents(
 int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) {
   std::string exe_filename_storage;
   
-  if (exe_filename) {
-    exename = exe_filename;
+  if (exe_filename && *exe_filename != '\0') {
+    std::filesystem::path exename = std::filesystem::u8path(exe_filename);
     const std::filesystem::path buildext = compilerInfo.exe_vars["BUILD-EXTENSION"];
     if (!string_ends_with(exename.u8string(), buildext.u8string())) {
       exename += buildext;
@@ -615,6 +712,11 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
 
   edbg << "Writing modes and settings" << flushl;
   wto.open((codegen_directory/"Preprocessor_Environment_Editable/GAME_SETTINGS.h").u8string().c_str(),ios_base::out);
+  if (!wto.is_open()) {
+    user << "Failed to open GAME_SETTINGS.h." << flushl;
+    idpr("Failed to generate game settings.", -1);
+    return E_ERROR_BUILD;
+  }
   wto << license;
   wto << "#define ASSUMEZERO 0\n";
   wto << "#define PRIMBUFFER 0\n";
@@ -625,21 +727,39 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
   wto << "void ABORT_ON_ALL_ERRORS() { " << (false?"game_end();":"") << " }\n";
   wto << '\n';
   wto.close();
-
+  if (!wto) {
+    idpr("Failed to write GAME_SETTINGS.h.", -1);
+    return E_ERROR_BUILD;
+  }
   wto.open((codegen_directory/"Preprocessor_Environment_Editable/IDE_EDIT_modesenabled.h").u8string().c_str(),ios_base::out);
+  if (!wto.is_open()) {
+    idpr("Failed to open IDE_EDIT_modesenabled.h.", -1);
+    return E_ERROR_BUILD;
+  } 
   wto << license;
   wto << "#define BUILDMODE " << 0 << "\n";
   wto << "#define DEBUGMODE " << 0 << "\n";
   wto << '\n';
   wto.close();
-
+  if (!wto) {
+    idpr("Failed to write IDE_EDIT_modesenabled.h.", -1);
+    return E_ERROR_BUILD;
+  }
   wto.open((codegen_directory/"Preprocessor_Environment_Editable/IDE_EDIT_inherited_locals.h").u8string().c_str(),ios_base::out);
+  if (!wto.is_open()) {
+    idpr("Failed to open IDE_EDIT_inherited_locals.h.", -1);
+    return E_ERROR_BUILD;
+  }
   wto.close();
 
   //NEXT FILE ----------------------------------------
   //Object switch: A listing of all object IDs and the code to allocate them.
   edbg << "Writing object switch" << flushl;
   wto.open((codegen_directory/"Preprocessor_Environment_Editable/IDE_EDIT_object_switch.h").u8string().c_str(),ios_base::out);
+  if (!wto.is_open()) {
+    idpr("Failed to open IDE_EDIT_object_switch.h.", -1);
+    return E_ERROR_BUILD;
+  }  
     wto << license;
     wto << "#ifndef NEW_OBJ_PREFIX\n#  define NEW_OBJ_PREFIX\n#endif\n\n";
     for (auto *obj : state.parsed_objects) {
@@ -649,12 +769,19 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
     }
     wto << "\n\n#undef NEW_OBJ_PREFIX\n";
   wto.close();
-
+  if (!wto) {
+    idpr("Failed to write IDE_EDIT_object_switch.h.", -1);
+    return E_ERROR_BUILD;
+  }
 
   //NEXT FILE ----------------------------------------
   //Resource names: Defines integer constants for all resources.
   edbg << "Writing resource names and maxima" << flushl;
   wto.open((codegen_directory/"Preprocessor_Environment_Editable/IDE_EDIT_resourcenames.h").u8string().c_str(),ios_base::out);
+  if (!wto.is_open()) {
+    idpr("Failed to open IDE_EDIT_resourcenames.h.", -1);
+    return E_ERROR_BUILD;
+  }
   wto << license;
 
   wto << "namespace enigma {\n";
@@ -822,6 +949,7 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
   // need to write res file before compile for android
   if (resfile != "$exe")
   {
+ const std::string game_filename = gameFname.u8string();	  
  std::string resname = resfile.u8string();
  size_t p;
 
@@ -911,9 +1039,20 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
 
   if (redirect_make) {
 
-    std::string dirs = "CODEGEN=" + codegen_directory.u8string() + " ";
-    dirs += "WORKDIR=" + eobjs_directory.u8string() + " ";
-    e_execs("make", dirs, "required-directories");
+    std::string dirs =
+        "CODEGEN=\"" + codegen_directory.u8string() + "\" ";
+    dirs += "WORKDIR=\"" + eobjs_directory.u8string() + "\" ";
+
+    const int dirs_result =
+        e_execs("make", dirs, "required-directories");
+
+    if (dirs_result != 0) {
+      user << "Failed to create compiler directories. Exit code: "
+           << dirs_result << flushl;
+      ide_output_redirect_reset();
+      idpr("Failed to prepare compiler directories.", -1);
+      return E_ERROR_BUILD;
+    }
 
     // Pick a file and flush it
     const std::filesystem::path redirfile = (eobjs_directory/"enigma_compile.log");
@@ -970,9 +1109,7 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
     }
 
     if (fseek(gameModule, 0, SEEK_END) != 0) {
-  if (fclose(gameModule) != 0) {
-    return 1;
-  }
+      fclose(gameModule);
       idpr("Failed to seek in game module.", -1);
       return 13;
     }
@@ -1007,7 +1144,7 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
     // in compile mode it is the same as program_directory, or where the (*.exe executable) is located.
     // The working_directory global is set in the main() of each platform using the platform specific function.
     // This the exact behaviour of GM8.1
-+   string newdir = game.filename;
+    string newdir = game.filename;
     if (newdir.empty() && exe_filename != nullptr) {
       newdir = exe_filename;
     }
@@ -1018,7 +1155,15 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
       return E_ERROR_BUILD;
     }
 
-    const std::filesystem::path game_path(newdir);
+    const std::filesystem::path game_path =
+        std::filesystem::absolute(newdir, path_error);
+    if (path_error) {
+      user << "Failed to resolve game working directory: "
+           << path_error.message() << flushl;
+      idpr("Invalid game working directory.", -1);
+      return E_ERROR_BUILD;
+    }
+
     std::filesystem::path game_working_directory =
         game_path.parent_path();
 
@@ -1029,6 +1174,15 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
     std::error_code path_error;
     const std::filesystem::path previous_directory =
         std::filesystem::current_path(path_error);
+
+    const std::filesystem::path absolute_game_file =
+        std::filesystem::absolute(gameFname, path_error);
+    if (path_error) {
+      user << "Failed to resolve executable path: "
+           << path_error.message() << flushl;
+      idpr("Invalid executable path.", -1);
+      return E_ERROR_BUILD;
+    }
 
     if (path_error) {
       user << "Failed to determine current working directory."
@@ -1047,8 +1201,16 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
     }
 
     string rprog = compilerInfo.exe_vars["RUN-PROGRAM"], rparam = compilerInfo.exe_vars["RUN-PARAMS"];
-    rprog = string_replace_all(rprog,"$game",gameFname.u8string());
-    rparam = string_replace_all(rparam,"$game",gameFname.u8string());
+    if (rprog.empty()) {
+      std::filesystem::current_path(previous_directory, path_error);
+      user << "RUN-PROGRAM is empty." << flushl;
+      idpr("No program configured to launch.", -1);
+      return E_ERROR_BUILD;
+    }
+
+    const std::string executable_path = absolute_game_file.u8string();
+    rprog = string_replace_all(rprog, "$game", executable_path);
+    rparam = string_replace_all(rparam, "$game", executable_path);
     user << "Running \"" << rprog << "\" " << rparam << flushl;
     int gameres = e_execs(rprog, rparam);
     user << "\n\nGame returned " << gameres << "\n";
