@@ -22,6 +22,11 @@
 #include "proto_util.h"
 
 #include <sstream>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <charconv>
 
 namespace {
 
@@ -334,10 +339,19 @@ template<typename T> using Layer = typename LayerT<T>::T;
 
 
 using std::vector;
-std::pair<double, bool> strintodou(const std::string &strin) {
-  const char *end = strin.c_str();
-  double res = strtod(end, (char**) &end);
-  return std::pair<double, bool>(res, end != strin.c_str());
+std::pair<double, bool> strintodou(const std::string& strin) {
+  errno = 0;
+
+  char* end = nullptr;
+  const double result = std::strtod(strin.c_str(), &end);
+
+  const bool valid =
+      end != strin.c_str() &&
+      *end == '\0' &&
+      errno != ERANGE &&
+      std::isfinite(result);
+
+  return {result, valid};
 }
 
 class Command {
@@ -379,6 +393,7 @@ std::vector<double> ReadValues(string command_name, const vector<string> &data,
       if (i < countMin) {
         std::cerr << "Expected " << countMin << " values for '" << command_name
                   << "' command; found " << i << std::endl;
+        return {};          
       }
       return res;
     }
@@ -570,33 +585,42 @@ vector<string> TokenizeSVGD(const string &data) {
   vector<string> res;
   for (size_t i = 0; i < data.length();) {
     const auto io = i++;
-    const char c = data[io];
-    if (isspace(c) || c == ',' || c == ';') {
+    const unsigned char c =
+        static_cast<unsigned char>(data[io]);
+    if (std::isspace(c) || c == ',' || c == ';') {
       continue;
     }
-    if (isdigit(c)) {
-      while (i < data.length() && isdigit(data[i])) ++i;
+    if (std::isdigit(c)) {
+      while (i < data.length() &&
+             std::isdigit(static_cast<unsigned char>(data[i])))
+        ++i;
       if (i < data.length() && data[i] == '.') {
-        while (++i < data.length() && isdigit(data[i]));
+        while (++i < data.length() &&
+               std::isdigit(static_cast<unsigned char>(data[i])));
       }
       res.push_back(data.substr(io, i - io));
       continue;
     }
-    if (isalpha(c)) {
+    if (std::isalpha(c)) {
       res.push_back(string(1, c));
       continue;
     }
     if (c == '+' || c == '-') {
       const string sign(1, c);
-      while (i < data.length() && isspace(data[i])) ++i;
+      if (i >= data.length() ||
+          !std::isdigit(static_cast<unsigned char>(data[i]))) {
       const auto io = i;
       if (i >= data.length() || !isdigit(data[i])) {
         std::cerr << "Expected numeric literal in SVG-d input (at position "
                   << i << ')' << std::endl;
+        continue;
       }
-      while (i < data.length() && isdigit(data[i])) ++i;
+      while (i < data.length() &&
+             std::isdigit(static_cast<unsigned char>(data[i])))
+        ++i;
       if (i < data.length() && data[i] == '.') {
-        while (++i < data.length() && isdigit(data[i]));
+        while (++i < data.length() &&
+               std::isdigit(static_cast<unsigned char>(data[i])));
       }
       res.push_back(sign + data.substr(io, i - io));
       continue;
@@ -744,11 +768,37 @@ void RepackLayer(string layer_data,
       prev_inst = cur_inst;
       cur_inst = refl->AddMessage(dest_message, dest_field);
       if (cmdch == clone_cmd) CopyFields(prev_inst, cur_inst);
-      if (i + 1 < data.size() && isdigit(*data[i + 1].c_str())) {
-        int id = atoi(data[i + 1].c_str());
-        cur_inst->GetReflection()->SetInt32(cur_inst, id_field, id);
-        ++i;
-      }
+ if (i + 1 < data.size() && !data[i + 1].empty()) {
+  const std::string& idText = data[i + 1];
+
+  int id = 0;
+
+  const auto result = std::from_chars(
+      idText.data(),
+      idText.data() + idText.size(),
+      id);
+
+  if (result.ec == std::errc{} &&
+      result.ptr == idText.data() + idText.size()) {
+
+    if (id_field == nullptr) {
+      std::cerr << "Error: missing protobuf ID field."
+                << std::endl;
+
+      continue;
+
+    }
+
+    cur_inst->GetReflection()->SetInt32(
+        cur_inst, id_field, id);
+
+    ++i;
+
+  } else {
+    std::cerr << "Error: invalid SVG-D instance ID: "
+              << idText << std::endl;
+  }
+}
       continue;
     }
 
@@ -759,7 +809,7 @@ void RepackLayer(string layer_data,
         if (coords.size() < 2) continue;
         double x = GetNumericProtoField(*cur_inst, x_field);
         double y = GetNumericProtoField(*cur_inst, y_field);
-        double z = z_field ? GetNumericProtoField(*cur_inst, y_field) : 0;
+        double z = z_field ? GetNumericProtoField(*cur_inst, z_field) : 0;
         double xto = coords[0];
         double yto = coords[1];
         double zto = coords.size() > 2 ? coords[2] : z;
@@ -786,22 +836,54 @@ void RepackLayer(string layer_data,
         }
         continue;
       }
-      case 'g': {
-        auto grans = ReadValues("granularity", data, i + 1, 2, z_field ? 3 : 2);
-        if (grans.size()) {
-          gran_x = grans[0];
-          if (gran_x < 0) gran_x = -gran_x;
-          if (grans.size() > 1) {
-            gran_y = grans[1];
-            if (gran_y < 0) gran_x = -gran_y;
-            if (grans.size() > 2) {
-              gran_y = grans[2];
-              if (gran_z < 0) gran_z = -gran_z;
-            }
-          }
-        }
-        continue;
-      }
+case 'g': {
+  auto grans = ReadValues(
+      "granularity",
+      data,
+      i + 1,
+      2,
+      z_field ? 3 : 2);
+
+  if (grans.size() < 2)
+    continue;
+
+  const auto toGranularity = [](double value, int& result) {
+    if (!std::isfinite(value))
+      return false;
+
+    const double magnitude = std::fabs(value);
+
+    if (magnitude > std::numeric_limits<int>::max())
+      return false;
+
+    result = static_cast<int>(magnitude);
+    return true;
+
+  };
+
+  int gx = 0;
+  int gy = 0;
+  int gz = 0;
+
+  if (!toGranularity(grans[0], gx) ||
+      !toGranularity(grans[1], gy) ||
+      (grans.size() > 2 && !toGranularity(grans[2], gz))) {
+
+    std::cerr << "Error: invalid SVG-D granularity value."
+              << std::endl;
+
+    continue;
+
+  }
+
+  gran_x = gx;
+  gran_y = gy;
+  if (grans.size() > 2)
+    gran_z = gz;
+    
+  continue;
+
+}
       default: ;
     }
     std::cerr << "Error: unsupported command \"" << cmdch << "\"" << std::endl;
