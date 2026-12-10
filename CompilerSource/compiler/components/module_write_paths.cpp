@@ -45,35 +45,73 @@ using namespace std;
 
 #include "languages/lang_CPP.h"
 
-inline void writei(int x, FILE *f) {
-  fwrite(&x,4,1,f);
+static_assert(sizeof(int) == 4,
+              "The ENIGMA game module format requires 32-bit int.");
+
+
+inline bool writei(int x, FILE *f) {
+  return f != nullptr && fwrite(&x, sizeof(x), 1, f) == 1;
 }
 
 int lang_CPP::module_write_paths(const GameData &game, FILE *gameModule)
 {
+  if (gameModule == nullptr) {
+    user << "Cannot write paths: invalid game module stream." << flushl;
+    return 15;
+  }
+	
   // Now we're going to add paths
   edbg << "Adding " << game.paths.size() << " Paths to Game Module: " << flushl;
 
+  if (game.paths.size() >
+      static_cast<size_t>(std::numeric_limits<int>::max())) {
+    user << "Too many paths for the game module format." << flushl;
+    return 14;
+
+  // Validate all point counts before writing anything.
+  for (size_t i = 0; i < game.paths.size(); ++i) {
+    if (game.paths[i]->points().size() >
+        static_cast<size_t>(std::numeric_limits<int>::max())) {
+      user << "Path `" << game.paths[i]->name
+           << "' contains too many points for the game module format."
+           << flushl;
+      return 14;
+    }
+  }
+   
+  }
   //Magic Number
-  fwrite("PTH ",4,1,gameModule);
+  if (fwrite("PTH ", 1, 4, gameModule) != 4) {
+    user << "Failed to write paths module header." << flushl;
+    return 15;
+  }
 
   //Indicate how many
-  int path_count = game.paths.size();
-  fwrite(&path_count,4,1,gameModule);
+  const int path_count = static_cast<int>(game.paths.size());
+  if (!writei(path_count, gameModule)) {
+    user << "Failed to write paths count." << flushl;
+    return 15;
+  }
 
   int path_maxid = 0;
   for (int i = 0; i < path_count; i++)
     if (game.paths[i].id() > path_maxid)
       path_maxid = game.paths[i].id();
-  fwrite(&path_maxid,4,1,gameModule);
+
+  if (!writei(path_maxid, gameModule)) {
+    user << "Failed to write maximum path ID." << flushl;
+    return 15;
+  }
 
   for (int i = 0; i < path_count; i++)
   {
-    writei(game.paths[i].id(), gameModule); //id
-
-    writei(game.paths[i]->smooth(), gameModule);
-    writei(game.paths[i]->closed(), gameModule);
-    writei(game.paths[i]->precision(), gameModule);
+    if (!writei(game.paths[i].id(), gameModule) ||
+        !writei(game.paths[i]->smooth(), gameModule) ||
+        !writei(game.paths[i]->closed(), gameModule) ||
+        !writei(game.paths[i]->precision(), gameModule)) {
+      user << "Failed to write path properties." << flushl;
+      return 15;
+   }
     // possibly snapX/Y?
 
     // Track how many path points we're copying
@@ -84,13 +122,20 @@ int lang_CPP::module_write_paths(const GameData &game, FILE *gameModule)
       return 14;
     }
     const int pointCount = static_cast<int>(point_count);
-    writei(pointCount,gameModule);
+
+    if (!writei(pointCount, gameModule)) {
+      user << "Failed to write path point count." << flushl;
+      return 15;
+    }
 
     for (int ii = 0; ii < pointCount; ii++)
     {
-      writei(game.paths[i]->points(ii).x(), gameModule);
-      writei(game.paths[i]->points(ii).y(), gameModule);
-      writei(game.paths[i]->points(ii).speed(), gameModule);
+      if (!writei(game.paths[i]->points(ii).x(), gameModule) ||
+          !writei(game.paths[i]->points(ii).y(), gameModule) ||
+          !writei(game.paths[i]->points(ii).speed(), gameModule)) {
+        user << "Failed to write path point data." << flushl;
+        return 15;
+      }
     }
   }
 
