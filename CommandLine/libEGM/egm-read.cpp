@@ -154,6 +154,13 @@ bool ResolveResourceFilePath(
   if (value.empty())
     return false;
 
+  // Resource paths must use portable forward slashes.
+  // Reject Windows separators and drive/alternate-stream syntax
+  // regardless of the host operating system.
+  if (value.find('\\') != std::string::npos ||
+      value.find(':') != std::string::npos)
+    return false;
+
   const fs::path relativePath(value);
 
   if (relativePath.is_absolute() ||
@@ -223,6 +230,10 @@ bool RepackLayers(buffers::resources::Room* room, bool tiles,
 namespace egm_internal {
 
 bool ReadTextFile(const fs::path& filePath, std::string& contents) {
+  constexpr std::streamoff maxFileSize =
+      256LL * 1024LL * 1024LL;
+
+  contents.clear();	
   std::ifstream input(filePath, std::ios::binary);
 
   if (!input) {
@@ -231,11 +242,35 @@ bool ReadTextFile(const fs::path& filePath, std::string& contents) {
     return false;
   }
 
-  contents.assign(
-      std::istreambuf_iterator<char>(input),
-      std::istreambuf_iterator<char>());
+  input.seekg(0, std::ios::end);
+  const std::streampos fileEnd = input.tellg();
 
-  if (input.bad()) {
+  if (fileEnd < std::streampos(0) ||
+      fileEnd > std::streampos(maxFileSize)) {
+    errStream << "Error: invalid or oversized file: "
+              << filePath << std::endl;
+    return false;
+  }
+
+  const std::streamoff fileSize =
+      static_cast<std::streamoff>(fileEnd);
+
+  input.seekg(0, std::ios::beg);
+  if (!input) {
+    errStream << "Error: cannot seek file: "
+              << filePath << std::endl;
+    return false;
+  }
+
+  contents.resize(static_cast<std::size_t>(fileSize));
+
+  if (fileSize > 0) {
+    input.read(contents.data(),
+               static_cast<std::streamsize>(fileSize));
+  }
+
+  if (!input || input.gcount() !=
+                    static_cast<std::streamsize>(fileSize)) {
     errStream << "Error: failed while reading file: "
               << filePath << std::endl;
     contents.clear();
@@ -294,7 +329,7 @@ bool LoadTimeLine(
     const fs::path file = it->path();
     if (file.extension() == ".edl") {
       const std::string stem = file.stem().string();
-
+      int step = 0
       bool validName =
           stem.size() > delim.size() + 1 &&
           stem.compare(0, delim.size(), delim) == 0 &&
@@ -304,8 +339,7 @@ bool LoadTimeLine(
         const std::string stepStr =
             stem.substr(delim.size(),
                         stem.size() - delim.size() - 1);
-      validName = !stepStr.empty();
-
+        validName = !stepStr.empty();
         for (const char c : stepStr) {
           if (c < '0' || c > '9') {
             validName = false;
@@ -352,7 +386,7 @@ bool LoadTimeLine(
 
 }
 
-} // namespace internal
+} // namespace egm_internal
 
 bool EGMFileFormat::RecursivePackBuffer(google::protobuf::Message *m, int id,
                               YAML::Node& yaml, const fs::path& fPath,
@@ -557,7 +591,11 @@ while (it != end) {
       const std::string edlFile = f.path().stem().string();
 
       if (edlFile == "roomcreate") {
-        rm->set_creation_code(FileToString(f.path()));
+        std::string code;
+        if (!egm_internal::ReadTextFile(f.path(), code))
+          return false;
+
+        rm->set_creation_code(std::move(code));
         continue;
       }
 
@@ -580,7 +618,11 @@ while (it != end) {
         });
 
       if (instItr != instances.end()) {
-        instItr->set_creation_code(FileToString(f.path()));
+        std::string code;
+        if (!egm_internal::ReadTextFile(f.path(), code))
+          return false;
+
+        instItr->set_creation_code(std::move(code));
         continue;
       }
 
@@ -608,12 +650,17 @@ while (it != end) {
         });
 
       if (instItr != instances.end()) {
-        instItr->set_creation_code(FileToString(f.path()));
+        std::string code;
+        if (!egm_internal::ReadTextFile(f.path(), code))
+          return false;
+
+        instItr->set_creation_code(std::move(code));
       } else {
         errStream << "Error: Failed to set instance code. Could not find instance with the ID: " << id << " in " << fPath << std::endl;
       }
     }
   }
+  return true;  
 }
 
 }  // namespace
@@ -669,10 +716,6 @@ bool EGMFileFormat::LoadResource(const fs::path& fPath, google::protobuf::Messag
   }
 
   const fs::path yamlFile = fPath.string() + "/properties.yaml";
-  if (!FileExists(yamlFile)) {
-    errStream << "Error: missing the resource YAML " << yamlFile << std::endl;
-    return false;    
-  }
 
   try {
     YAML::Node yaml = YAML::LoadFile(yamlFile.string());
@@ -705,7 +748,15 @@ bool EGMFileFormat::LoadTree(
     const fs::path& fPath,
     YAML::Node yaml,
     buffers::TreeNode* buffer,
-    ResourceIDMap& maxID) const {
+    ResourceIDMap& maxID,
+    std::size_t depth) const {
+
+  constexpr std::size_t maxTreeDepth = 256;
+  if (depth > maxTreeDepth) {
+    errStream << "Error: maximum resource tree depth exceeded in "
+              << fPath << std::endl;
+    return false;
+  }
 
   if (buffer == nullptr || !yaml.IsSequence()) {
     errStream << "Error: invalid resource tree structure in "
@@ -751,7 +802,7 @@ bool EGMFileFormat::LoadTree(
       
       b->set_name(name);
       b->mutable_folder();
-      if (!LoadTree(fPath / name, n["contents"], b, maxID))
+      if (!LoadTree(fPath / name, n["contents"], b, maxID, depth + 1))
         return false;
     } else {
       if (!n["name"] || !n["name"].IsScalar() ||
@@ -846,6 +897,13 @@ bool EGMFileFormat::LoadDirectory(
     buffers::TreeNode* n,
     int depth,
     ResourceIDMap& maxID) const {
+		
+  constexpr int maxDirectoryDepth = 256;
+  if (depth < 0 || depth > maxDirectoryDepth) {
+    errStream << "Error: maximum resource directory depth exceeded in "
+              << fPath << std::endl;
+    return false;
+  }
 
   if (n == nullptr) {
     errStream << "Error: null resource tree node in "
@@ -1113,7 +1171,7 @@ bool RecursiveResourceSanityCheck(
 }
 
 // Every resource needs unique id so the engine don't assplode
-+bool ResourceSanityCheck(buffers::TreeNode* n) {
+bool ResourceSanityCheck(buffers::TreeNode* n) {
   std::map<Type, std::map<int, std::string>> IDmap;
   return RecursiveResourceSanityCheck(n, IDmap);
 }
@@ -1148,25 +1206,10 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
 
   bool success = false;
 
-  if (!project["tree"] ||
-     project["tree"].as<std::string>() == "autogen") {
+  if (!treeNode ||
+      (treeNode.IsScalar() &&
+       treeNode.as<std::string>() == "autogen")) {
     success = LoadDirectory(egm_root, game_root, 0, maxID);
-  } else {
-   // The current reading of tree.yaml.
-   success = LoadTree(egm_root, tree["contents"], game_root, maxID);
-  }
-
-  if (!success)
-   return false;
-
-  game->CopyFrom(temporaryGame);
-   return true;
-
-  // Load EGM without a tree file
-  if (!treeNode || (treeNode.IsScalar() &&
-                    treeNode.as<std::string>() == "autogen")) {
-    return LoadDirectory(egm_root, game_root, 0, maxID);
-  // Load EGM with a tree file
   } else {
     if (!treeNode.IsScalar()) {
       errStream << "Error: invalid project tree reference in "
@@ -1176,7 +1219,7 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
 	  
     const fs::path treeFile = egm_root / "tree.yaml";
     try {
-      YAML::Node tree = YAML::LoadFile(treeFile.string());
+      YAML::Node tree = YAML::LoadFile(treeFile.u8string());
 
       if (!tree.IsMap() || !tree["contents"] ||
           !tree["contents"].IsSequence()) {
@@ -1184,8 +1227,7 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
                   << treeFile << std::endl;
         return false;
       }
-
-      return LoadTree(egm_root, tree["contents"], game_root, maxID);
+      success = LoadTree(egm_root, tree["contents"], game_root, maxID);
     } catch (const YAML::Exception& ex) {
       errStream << "Error: failed to parse resource tree "
                 << treeFile << ": " << ex.what() << std::endl;
@@ -1196,6 +1238,12 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
       return false;
     }
   }
+
+  if (!success)
+    return false;
+
+  game->CopyFrom(temporaryGame);
+  return true; 
 }
 
 std::unique_ptr<buffers::Project> EGMFileFormat::LoadProject(const fs::path& fName) const {
@@ -1211,8 +1259,9 @@ std::unique_ptr<buffers::Project> EGMFileFormat::LoadProject(const fs::path& fNa
 
   if (!LoadEGM(fName, proj->mutable_game()))
     return proj;
-
-  ResourceSanityCheck(proj->mutable_game()->mutable_root());
+    
+  if (!ResourceSanityCheck(proj->mutable_game()->mutable_root()))
+    return std::make_unique<buffers::Project>();
 
   return proj;
 }
