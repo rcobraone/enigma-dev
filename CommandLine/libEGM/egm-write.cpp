@@ -110,6 +110,12 @@ bool IsSafeResourceName(const std::string &name) {
 
 bool WriteYaml(const fs::path &egm_root, const fs::path &dir,
                YAML::Emitter &yaml, proto::Message *m, int depth) {
+  if (m == nullptr) {
+    errStream << "Cannot serialize null protobuf message."
+              << std::endl;
+    return false;
+  }
+				   
   const proto::Descriptor *desc = m->GetDescriptor();
   const proto::Reflection *refl = m->GetReflection();
   for (int i = 0; i < desc->field_count(); i++) {
@@ -171,6 +177,13 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir,
 }
 
 bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m) {
+
+  if (room == nullptr) {
+    errStream << "Cannot write null room."
+              << std::endl;
+    return false;
+  }
+	
   if (!CreateDirectory(dir))
     return false;
 
@@ -199,6 +212,12 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m)
     return false;
   }
 
+  out.close();
+  if (out.fail()) {
+    errStream << "Failed to close properties file "
+              << dir/"properties.yaml" << std::endl;
+    return false;
+  }
   return true;
 }
 
@@ -215,6 +234,12 @@ bool WriteScript(string fName, const buffers::resources::Script &scr) {
   fout.flush();
   if (!fout) {
     errStream << "Failed to write script "
+              << fName << std::endl;
+    return false;
+  }
+  fout.close();
+  if (fout.fail()) {
+    errStream << "Failed to close script "
               << fName << std::endl;
     return false;
   }
@@ -235,11 +260,14 @@ bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
   }
   
   vout << shdr.vertex_code();
+  vout.flush();
   if (!vout) {
     errStream << "Failed to write vertex shader "
               << vertexFile << std::endl;
     return false;
   }
+  vout.close();
+  if (vout.fail()) return false;
 
   std::ofstream fout{fragmentFile};
   if (!fout) {
@@ -249,18 +277,27 @@ bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
   }
 
   fout << shdr.fragment_code();
+  fout.flush();
   if (!fout) {
     errStream << "Failed to write fragment shader "
               << fragmentFile << std::endl;
     return false;
   }
-
+  fout.close();
+  if (fout.fail()) return false;
   return true;
 }
 
 template<typename T>
 bool WriteRoomSnowflakes(const fs::path &egm_root, const fs::path &dir,
                          YAML::Emitter &yaml, T *layer) {
+							 
+  if (layer == nullptr) {
+    errStream << "Cannot write null room layer."
+              << std::endl;
+    return false;
+  }
+							 
   if (layer->snowflakes.size()) {
     yaml << YAML::BeginMap;
     yaml << YAML::Key << "Format" << "yaml-proto";
@@ -315,8 +352,24 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
   // Write the code to edl
   if (std::ofstream fout{(dir/"roomcreate.edl").string()}) {
     fout << room->creation_code();
-    if (!fout) return false;
-  } else return false;
+    fout.flush();
+    if (!fout) {
+      errStream << "Failed to write room creation code: "
+                << dir/"roomcreate.edl" << std::endl;
+      return false;
+    }
+
+    fout.close();
+    if (fout.fail()) {
+      errStream << "Failed to close room creation code file: "
+                << dir/"roomcreate.edl" << std::endl;
+      return false;
+    }
+  } else {
+    errStream << "Failed to open room creation code file: "
+              << dir/"roomcreate.edl" << std::endl;
+    return false;
+  }
 
   for (auto &inst : room->instances()) {
   if (!inst.creation_code().empty()) {
@@ -332,9 +385,25 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
           dir / ("create[" + name + "].edl");
 
       std::ofstream fout{edlFile};
-      if (!fout) return false;
+    if (!fout) {
+      errStream << "Failed to open instance creation code: "
+                << edlFile << std::endl;
+      return false;
+    }
       fout << inst.creation_code();
-      if (!fout) return false;
+    fout.flush();
+    if (!fout) {
+      errStream << "Failed to write instance creation code: "
+                << edlFile << std::endl;
+      return false;
+    }
+
+    fout.close();
+    if (fout.fail()) {
+      errStream << "Failed to close instance creation code: "
+                << edlFile << std::endl;
+      return false;
+    }
     }
   }
 
@@ -363,8 +432,14 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
       return false;
   }
   yaml << YAML::EndSeq;
-
   yaml << YAML::EndMap;
+
+  if (!yaml.good()) {
+    errStream << "Failed to generate room YAML for "
+              << dir << std::endl;
+    return false;
+  }
+ 
   if (std::ofstream out{(dir/"properties.yaml").string()}) {
     out << yaml.c_str();
     out.flush();
@@ -397,7 +472,19 @@ bool WriteTimeline(const fs::path &/*egm_root*/, const fs::path &dir,
       return false;
     }    
     fout << m.code();
-    if (!fout) return false;
+    fout.flush();
+    if (!fout) {
+      errStream << "Failed to write timeline moment "
+                << edlFile << std::endl;
+      return false;
+    }
+
+    fout.close();
+    if (fout.fail()) {
+      errStream << "Failed to close timeline moment "
+                << edlFile << std::endl;
+      return false;
+    }
   }
 
   return true;
@@ -405,6 +492,34 @@ bool WriteTimeline(const fs::path &/*egm_root*/, const fs::path &dir,
 
 }  // namespace
 namespace egm {
+
+namespace {
+
+bool IsPathInside(const fs::path& path, const fs::path& root) {
+  std::error_code ec;
+
+  const fs::path canonicalRoot =
+      fs::weakly_canonical(root, ec);
+  if (ec)
+    return false;
+
+  const fs::path canonicalPath =
+      fs::weakly_canonical(path, ec);
+  if (ec)
+    return false;
+
+  auto rootIt = canonicalRoot.begin();
+  auto pathIt = canonicalPath.begin();
+
+  for (; rootIt != canonicalRoot.end(); ++rootIt, ++pathIt) {
+    if (pathIt == canonicalPath.end() || *rootIt != *pathIt)
+      return false;
+  }
+
+  return true;
+}
+
+}  // namespace
 
 bool EGMFileFormat::WriteObject(const fs::path &egm_root, const fs::path &dir,
                       const buffers::resources::Object& object) const {
@@ -423,6 +538,11 @@ bool EGMFileFormat::WriteObject(const fs::path &egm_root, const fs::path &dir,
 
 bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
                    const fs::path &egm_root) const {
+  if (res == nullptr) {
+    errStream << "Cannot write a null resource." << std::endl;
+    return false;
+  }
+					   				   
   if (!egm_internal::IsSafeResourceName(res->name())) {
     errStream << "Error: invalid resource name: "
               << res->name() << std::endl;
@@ -431,7 +551,36 @@ bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
 
   fs::path newDir = dir / res->name();
 
-  if (!IsPathInside(newDir, egm_root)) {
+  fs::path checkedPath = newDir;
+  switch (res->type_case()) {
+    case Type::kBackground: checkedPath += ".bkg"; break;
+    case Type::kFont:       checkedPath += ".fnt"; break;
+    case Type::kObject:     checkedPath += ".obj"; break;
+    case Type::kPath:       checkedPath += ".pth"; break;
+    case Type::kRoom:       checkedPath += ".rm"; break;
+    case Type::kScript:     checkedPath += ".edl"; break;
+    case Type::kSound:      checkedPath += ".snd"; break;
+    case Type::kSprite:     checkedPath += ".spr"; break;
+    case Type::kTimeline:   checkedPath += ".tln"; break;
+    case Type::kShader:
+      if (!IsInside(fs::path(newDir.string() + ".vert"), egm_root) ||
+          !IsInside(fs::path(newDir.string() + ".frag"), egm_root)) {
+        errStream << "Unsafe shader output path: "
+                  << newDir << std::endl;
+        return false;
+      }
+      break;
+    default:
+      return false;
+  }
+
+  if (!IsInside(checkedPath, egm_root)) {
+    errStream << "Resource output path escapes EGM root: "
+              << checkedPath << std::endl;
+    return false;
+  }
+
+  if (!IsInside(newDir, egm_root)) {
     errStream << "Error: resource path escapes EGM root: "
               << newDir << std::endl;
     return false;
@@ -440,6 +589,8 @@ bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
   switch (res->type_case()) {
    case Type::kBackground:
     newDir += ".bkg";
+    if (!IsPathInside(newDir, egm_root))
+      return false;    
     return egm_internal::WriteYaml(egm_root, newDir, res->mutable_background());
    case Type::kFont:
     newDir += ".fnt";
@@ -455,6 +606,11 @@ bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
     return egm_internal::WriteRoom(egm_root, newDir, res->mutable_room());
    case Type::kScript:
     newDir += ".edl";
+    if (!IsPathInside(newDir, egm_root)) {
+      errStream << "Unsafe script output path: "
+                << newDir << std::endl;
+      return false;
+    }    
     return egm_internal::WriteScript(newDir.string(), res->script());
    case Type::kShader:
     return egm_internal::WriteShader(newDir.string(), res->shader());
@@ -507,6 +663,9 @@ inline const std::string type2name(int type) {
 }
 
 inline int getResID(buffers::TreeNode* res) {
+  if (res == nullptr)
+    return -1;
+	
   switch (res->type_case()) {
    case Type::kBackground:
     return res->background().id();
@@ -537,6 +696,12 @@ inline int getResID(buffers::TreeNode* res) {
 
 bool EGMFileFormat::WriteNode(buffers::TreeNode* folder, string dir,
                     const fs::path &egm_root, YAML::Emitter& tree) const {
+						
+  if (folder == nullptr) {
+    errStream << "Cannot write a null resource folder." << std::endl;
+    return false;
+  }
+						
   tree << YAML::BeginMap << YAML::Key << "folder" << YAML::Value << folder->name();
 
   if (folder->folder().children_size() > 0) {
@@ -553,16 +718,23 @@ bool EGMFileFormat::WriteNode(buffers::TreeNode* folder, string dir,
       std::string type = type2name(child->type_case());
 
       if (type != "folder") {
+        const int resourceId = getResID(child);
+        if (resourceId < 0) {
+          errStream << "Invalid resource ID for "
+                    << child->name() << std::endl;
+          return false;
+        }
+		  
         tree << YAML::BeginMap;
         tree << YAML::Key << "name" << child->name();
         tree << YAML::Key << "type" << type;
-        tree << YAML::Key << "id" << getResID(child);
+        tree << YAML::Key << "id" << resourceId;
         tree << YAML::EndMap;
       }
 
       if (child->has_folder()) {
         const fs::path childDir = fs::path(dir) / child->name();
-        if (!IsPathInside(childDir, egm_root)) {
+        if (!IsInside(childDir, egm_root)) {
           errStream << "Error: resource folder escapes EGM root: "
                     << child->name() << std::endl;
           return false;
@@ -578,7 +750,7 @@ bool EGMFileFormat::WriteNode(buffers::TreeNode* folder, string dir,
       }
       else {
         const fs::path resourcePath = fs::path(dir) / child->name();
-        if (!IsPathInside(resourcePath, egm_root)) {
+        if (!IsInside(resourcePath, egm_root)) {
           errStream << "Error: resource path escapes EGM root: "
                     << child->name() << std::endl;
           return false;
@@ -600,8 +772,11 @@ static const std::string EGM_VERSION = "2.0.0";
 
 bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const {
 
-   if (fPath.empty())
-    return false;
+   if (project == nullptr || fPath.empty()) {
+     errStream << "Cannot write EGM project: invalid argument."
+               << std::endl;
+      return false;
+   }
 
   const fs::path projectRoot = fPath;
   if (!CreateDirectory(projectRoot))
@@ -617,8 +792,27 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
     projYAML << YAML::Key << "tree" << "tree.yaml";
     projYAML << YAML::Key << "backup" << "protobuf.bin";
     projYAML << YAML::EndMap;
+
+    if (!projYAML.good()) {
+      errStream << "Failed to generate project YAML."
+                << std::endl;
+      return false;
+    }
+    
     out << projYAML.c_str();
-    if (!out) return false;
+    out.flush();
+    if (!out) {
+      errStream << "Failed to write project file "
+                << projectFile << std::endl;
+      return false;
+    }
+
+    out.close();
+    if (out.fail()) {
+      errStream << "Failed to close project file "
+                << projectFile << std::endl;
+      return false;
+    }
   } else {
     errStream << "Failed to open project file "
               << projectFile << " for write!" << std::endl;
@@ -641,12 +835,28 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
     return false;
   }
 
+  bin.flush();
+  if (!bin) {
+    errStream << "Failed to flush protobuf backup file "
+              << projectRoot / "protobuf.bin"
+              << "!" << std::endl;
+    return false;
+  }
+
+  bin.close();
+  if (bin.fail()) {
+    errStream << "Failed to close protobuf backup file "
+              << projectRoot / "protobuf.bin"
+              << "!" << std::endl;
+    return false;
+  }
+
   YAML::Emitter tree;
   std::error_code ec;
   fs::path abs_root = fs::canonical(fs::absolute(projectRoot), ec);
   if (ec) {
     errStream << "Failed to resolve EGM root "
-              << fName << ": " << ec.message() << std::endl;
+               << projectRoot << ": " << ec.message() << std::endl;
     return false;
   }
 
@@ -661,8 +871,26 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
   if (!success) return false;
 
   if (std::ofstream out{(abs_root/"tree.yaml").string()}) {
+    if (!tree.good()) {
+      errStream << "Failed to generate resource tree YAML."
+                << std::endl;
+      return false;
+    }
+	  
     out << tree.c_str();
-    if (!out) return false;
+    out.flush();
+   if (!out) {
+      errStream << "Failed to write resource tree file."
+                << std::endl;
+      return false;
+    }
+
+    out.close();
+    if (out.fail()) {
+      errStream << "Failed to close resource tree file."
+                << std::endl;
+      return false;
+    }
   } else {
     errStream << "Failed to open resource tree file "
               << abs_root/"tree.yaml" << " for write!" << std::endl;
