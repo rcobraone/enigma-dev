@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <iostream>
 #include <fstream>
+#include <limits>
 
 using namespace std;
 
@@ -63,7 +64,7 @@ if (gameModule == nullptr) {
      static_cast<size_t>(std::numeric_limits<int>::max())) {
     return 14;
   }
-  const int back_count = static_cast<int>(game.backgrounds.size())
+  const int back_count = static_cast<int>(game.backgrounds.size());
 
   if (!writei_checked(back_count, gameModule)) {
     return 1;
