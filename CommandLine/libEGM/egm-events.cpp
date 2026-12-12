@@ -21,7 +21,36 @@
 namespace egm {
 
 void LoadObjectEvents(const fs::path& fPath, google::protobuf::Message *m, const google::protobuf::FieldDescriptor *field, const EventData* event_data) {
-    for(auto& f : fs::directory_iterator(fPath)) {
+
+  if (m == nullptr || field == nullptr || event_data == nullptr)
+    return;
+
+  const auto* descriptor = m->GetDescriptor();
+
+  if (field->containing_type() != descriptor ||
+      !field->is_repeated() ||
+      field->cpp_type() !=
+          google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
+    return;
+  }
+
+
+  std::error_code ec;
+  if (!fs::is_directory(fPath, ec) || ec)
+    return;
+
+    std::error_code ec;
+    fs::directory_iterator it(fPath, ec);
+    const fs::directory_iterator end;
+
+    if (ec)
+      return;
+
+    for (; it != end; it.increment(ec)) {
+      if (ec)
+        return;
+
+      const auto& f = *it;
     if (f.path().extension() == ".edl") {
       const std::string eventIdString = f.path().stem().string();
       auto event = event_data->DecodeEventString(eventIdString);
@@ -40,13 +69,31 @@ void LoadObjectEvents(const fs::path& fPath, google::protobuf::Message *m, const
   }
 }
 
-void WriteObjectEvents(const fs::path& fPath, const google::protobuf::RepeatedPtrField<buffers::resources::Object_EgmEvent>& events, const EventData* event_data) {
+bool WriteObjectEvents(const fs::path& fPath, const google::protobuf::RepeatedPtrField<buffers::resources::Object_EgmEvent>& events, const EventData* event_data) {
+  if (event_data == nullptr) {
+    return false;
+  }
+
   for (auto &e : events) {
     auto event = event_data->get_event(e.id(), {e.arguments().begin(), e.arguments().end()});
     auto edlFile = fPath/(event.IdString() + ".edl");
     std::ofstream fout{edlFile};
+    if (!fout) {
+      return false;
+    }
+    
     fout << e.code();
+    fout.flush();
+    if (!fout) {
+      return false;
+    }
+
+    fout.close();
+    if (fout.fail()) {
+      return false;
+    }    
   }
+  return true;
 }
 
 }
