@@ -10,16 +10,26 @@
 
 bool IsInside(const fs::path& file, const fs::path& root) {
   std::error_code ec;
-  const fs::path relative = fs::relative(file, root, ec);
+  if (!file.is_absolute() || !root.is_absolute())
+  const fs::path canonicalRoot =
+      fs::weakly_canonical(root, ec);
+  if (ec)
 
+    return false;
+  const fs::path canonicalFile =
+      fs::weakly_canonical(file, ec);
   if (ec)
     return false;
 
-  if (relative.empty())
-    return true;
+  auto rootIt = canonicalRoot.begin();
+  auto fileIt = canonicalFile.begin();
 
-  auto it = relative.begin();
-  return it == relative.end() || *it != "..";
+  for (; rootIt != canonicalRoot.end(); ++rootIt, ++fileIt) {
+   if (fileIt == canonicalFile.end() || *rootIt != *fileIt)
+      return false;
+  }
+
+  return true;
 }
 
 
@@ -124,7 +134,8 @@ fs::path InternalizeFile(const fs::path &file,
 
   if (!fs::copy_file(demistified, destination, ec)) {
     std::cerr << "Failed to copy \"" << file
-              << "\" into EGM: " << ec.message() << std::endl;
+              << "\" into EGM at \"" << destination
+              << "\": " << ec.message() << std::endl;
     return "";
   }
 

@@ -7,6 +7,7 @@ using errc = std::error_code;
 
 using std::string;
 
+bool IsInside(const fs::path& file, const fs::path& root);
 bool StartsWith(const string &str, const string &prefix);
 string StripPath(string fName);
 fs::path TempFileName(const string &pattern);
