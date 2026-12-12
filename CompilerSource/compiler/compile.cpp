@@ -174,11 +174,15 @@ static std::string rc_string_literal(const std::string& value)
   result.push_back('"');
   return result;
 }
-inline void writei(int x, FILE *f) {
-  fwrite(&x,4,1,f);
+inline bool writei(int x, FILE *f) {
+  static_assert(sizeof(int) == 4,
+                "ENIGMA resource format requires 32-bit int");
+  return f != nullptr && fwrite(&x, 4, 1, f) == 1;
 }
-inline void writef(float x, FILE *f) {
-  fwrite(&x,4,1,f);
+inline bool writef(float x, FILE *f) {
+  static_assert(sizeof(float) == 4,
+                "ENIGMA resource format requires 32-bit float");
+  return f != nullptr && fwrite(&x, 4, 1, f) == 1;
 }
 
 inline bool write_desktop_entry(const std::filesystem::path& fname, const GameData& game) {
@@ -215,7 +219,7 @@ inline bool write_desktop_entry(const std::filesystem::path& fname, const GameDa
   wto.close();
   if (!wto) return false;
   #if CURRENT_PLATFORM_ID != OS_WINDOWS
-  if (chmod(desktop_file.u8string().c_str(),
+  if (chmod(desktop_file.c_str(),
              S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH) != 0) {
     return false;
   }
@@ -228,7 +232,8 @@ inline bool write_exe_info(const std::filesystem::path& codegen_directory, const
   const buffers::resources::General &gameSet = game.settings.general();
   const string &gloss_version = game.settings.info().version();
 
-  wto.open((codegen_directory/"Preprocessor_Environment_Editable/Resources.rc").u8string().c_str(),ios_base::out);
+  wto.open(codegen_directory / "Preprocessor_Environment_Editable/Resources.rc",
+           ios_base::out | ios_base::trunc);
   if (!wto.is_open()) return false;
   
   wto << license;
@@ -237,7 +242,7 @@ inline bool write_exe_info(const std::filesystem::path& codegen_directory, const
         << rc_string_literal(
             string_replace_all(gameSet.game_icon(), "\\", "/"))
         << "\n";
-  }
+  
   wto << "VS_VERSION_INFO VERSIONINFO\n";
   for (const char *v : vector<const char*>{"FILEVERSION ", "PRODUCTVERSION "}) {
     wto << v
@@ -255,7 +260,7 @@ inline bool write_exe_info(const std::filesystem::path& codegen_directory, const
       << "VALUE \"FileVersion\", "
       << rc_string_literal(gloss_version + std::string(1, '\0')) << "\n"
       << "VALUE \"ProductName\", "
-      << rc_string_literal(gameSet.product()) << "\n
+      << rc_string_literal(gameSet.product()) << "\n"
       << "VALUE \"ProductVersion\", "
       << rc_string_literal(gloss_version + std::string(1, '\0')) << "\n"
       << "VALUE \"LegalCopyright\", "
@@ -265,6 +270,10 @@ inline bool write_exe_info(const std::filesystem::path& codegen_directory, const
       << "END\nEND\nBLOCK \"VarFileInfo\"\nBEGIN\n"
       << "VALUE \"Translation\", 0x409, 1252\n"
       << "END\nEND";
+  wto.flush();
+  if (!wto) {
+    return false;
+  }      
   wto.close();
   return static_cast<bool>(wto);
 }
@@ -387,7 +396,7 @@ template<typename T> void write_resource_meta(ofstream &wto, const char *kind, v
 bool wite_asset_enum(const std::filesystem::path& fName) {
 
   std::ofstream wto;
-  wto.open(fName.u8string().c_str(), std::ios::out | std::ios::trunc);
+  wto.open(fName, std::ios::out | std::ios::trunc);
 
   if (!wto.is_open()) {
     return false;
@@ -692,7 +701,9 @@ int lang_CPP::compile(const GameData &game, const char* exe_filename, int mode) 
   }
   
   std::filesystem::path gameFname =
-      mode == emode_design ? desstr : std::filesystem::path(exe_filename); // We will be using this first to write, then to run
+      mode == emode_design
+          ? desstr
+          : std::filesystem::u8path(exe_filename); // We will be using this first to write, then to run
 
   edbg << "Writing executable information and resources." << flushl;
   if (compilerInfo.target_platform == "Windows") {
@@ -951,13 +962,24 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
   {
  const std::string game_filename = gameFname.u8string();	  
  std::string resname = resfile.u8string();
- size_t p;
 
- while ((p = resname.find("$exe")) != string::npos)
-   resname.replace(p, 4, game_filename);
+  std::string expanded;
+  expanded.reserve(resname.size() + game_filename.size());
 
- while ((p = resname.find("$game")) != string::npos)
-   resname.replace(p, 5, game_filename);
+  for (std::size_t i = 0; i < resname.size();) {
+    if (resname.compare(i, 4, "$exe") == 0) {
+      expanded += game_filename;
+      i += 4;
+    } else if (resname.compare(i, 5, "$game") == 0) {
+      expanded += game_filename;
+      i += 5;
+    } else {
+      expanded.push_back(resname[i]);
+      ++i;
+    }
+  }
+
+  resname = std::move(expanded);
 
  const std::filesystem::path resource_path =
      std::filesystem::u8path(resname);
@@ -1056,8 +1078,7 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
 
     // Pick a file and flush it
     const std::filesystem::path redirfile = (eobjs_directory/"enigma_compile.log");
-
-    FILE *redir = fopen(redirfile.u8string().c_str(), "wb");
+    FILE *redir = open_resource_file(redirfile, false);
     if (!redir) {
       user << "Failed to create compiler log file, `"
            << redirfile.u8string() << "`." << flushl;
@@ -1155,8 +1176,10 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
       return E_ERROR_BUILD;
     }
 
+    std::error_code path_error;
     const std::filesystem::path game_path =
-        std::filesystem::absolute(newdir, path_error);
+        std::filesystem::absolute(
+            std::filesystem::u8path(newdir), path_error);
     if (path_error) {
       user << "Failed to resolve game working directory: "
            << path_error.message() << flushl;
@@ -1171,9 +1194,14 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
       game_working_directory = ".";
     }
 
-    std::error_code path_error;
     const std::filesystem::path previous_directory =
         std::filesystem::current_path(path_error);
+    if (path_error) {
+      user << "Failed to determine current working directory: "
+           << path_error.message() << flushl;
+      idpr("Failed to determine working directory.", -1);
+      return E_ERROR_BUILD;
+    }
 
     const std::filesystem::path absolute_game_file =
         std::filesystem::absolute(gameFname, path_error);
@@ -1181,13 +1209,6 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
       user << "Failed to resolve executable path: "
            << path_error.message() << flushl;
       idpr("Invalid executable path.", -1);
-      return E_ERROR_BUILD;
-    }
-
-    if (path_error) {
-      user << "Failed to determine current working directory."
-           << flushl;
-      idpr("Failed to determine working directory.", -1);
       return E_ERROR_BUILD;
     }
     
@@ -1203,6 +1224,10 @@ if (!wite_asset_enum(codegen_directory/"AssetEnum.h")) {
     string rprog = compilerInfo.exe_vars["RUN-PROGRAM"], rparam = compilerInfo.exe_vars["RUN-PARAMS"];
     if (rprog.empty()) {
       std::filesystem::current_path(previous_directory, path_error);
+      if (path_error) {
+        user << "Failed to restore original working directory: "
+             << path_error.message() << flushl;
+      }
       user << "RUN-PROGRAM is empty." << flushl;
       idpr("No program configured to launch.", -1);
       return E_ERROR_BUILD;
