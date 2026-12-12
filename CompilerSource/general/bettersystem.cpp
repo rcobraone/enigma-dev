@@ -28,8 +28,12 @@
 #include <string>
 #include <climits>
 #include <cstdlib>
+#include <cerrno>
+#include <new>
 #include <cstring>
 #include <iostream>
+#include <vector>
+#include <algorithm>
 
 #include "bettersystem.h"
 #include "OS_Switchboard.h"
@@ -133,8 +137,48 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
     #include <windows.h>
     #undef byte
 
+    // Quote argv[0] according to the Windows command-line rules.
+    // Executable paths cannot contain a double quote.
+    static string quote_windows_argument(const string& argument)
+    {
+      string result;
+      result.reserve(argument.size() + 2);
+      result.push_back('"');
+
+      size_t backslashes = 0;
+      for (char ch : argument)
+      {
+        if (ch == '\\')
+        {
+          ++backslashes;
+          continue;
+        }
+
+        if (ch == '"')
+        {
+          result.append(backslashes * 2 + 1, '\\');
+          result.push_back('"');
+        }
+        else
+        {          result.append(backslashes, '\\');
+          result.push_back(ch);
+        }
+
+        backslashes = 0;
+      }
+
+      // Backslashes immediately before the closing quote
+      // must be doubled.
+      result.append(backslashes * 2, '\\');
+      result.push_back('"');
+      return result;
+    }
+
     int e_exec(const char* fcmd, const char* *Cenviron)
     {
+      if (fcmd == nullptr)
+        return -1;
+		
       while (is_useless(*fcmd))
         fcmd++;
       if (!*fcmd)
@@ -146,7 +190,19 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       if (ename == "")
         return 0;
 
-      string parameters = ename, redirout, redirerr;
+      string application_name = ename;
+      if (application_name.size() >= 2 &&
+          ((application_name.front() == '"' &&
+            application_name.back() == '"') ||
+           (application_name.front() == '\'' &&
+            application_name.back() == '\'')))
+      {
+        application_name =
+            application_name.substr(1, application_name.size() - 2);
+      }
+
+      string parameters = quote_windows_argument(application_name);
+      string redirout, redirerr;
 
       while (fcmd[pos])
       {
@@ -194,37 +250,107 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
       // Output redirection
       HANDLE handleout = INVALID_HANDLE_VALUE, handleerr = INVALID_HANDLE_VALUE;
+      HANDLE conin = INVALID_HANDLE_VALUE;
+      HANDLE conout = INVALID_HANDLE_VALUE;
+
+      auto close_redirect_handles = [&]() {
+        if (conin != INVALID_HANDLE_VALUE) {
+          CloseHandle(conin);
+          conin = INVALID_HANDLE_VALUE;
+        }
+        if (conout != INVALID_HANDLE_VALUE) {
+          CloseHandle(conout);
+          conout = INVALID_HANDLE_VALUE;
+        }
+        if (handleerr != INVALID_HANDLE_VALUE &&
+            handleerr != handleout) {
+          CloseHandle(handleerr);
+        }
+        handleerr = INVALID_HANDLE_VALUE;
+        if (handleout != INVALID_HANDLE_VALUE) {
+          CloseHandle(handleout);+          handleout = INVALID_HANDLE_VALUE;
+        }
+      };
+      
       if (redirout != "" or redirerr != "")
       {
         if (redirout != "")
+	    {
           handleout = CreateFile(redirout.c_str(), FILE_WRITE_DATA, FILE_SHARE_READ|FILE_SHARE_WRITE, &inheritibility, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (redirerr == redirout)
+          if (handleout == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            cerr << "ENIGMA: Cannot open stdout redirection file. Error "
+                 << error << "\n";
+            close_redirect_handles();
+            return -1;
+          }
+        }
+
+        if (redirerr.empty()) {
+          handleerr = INVALID_HANDLE_VALUE;
+        }
+        else if (redirerr == redirout)
           handleerr = handleout;
         else
+        {
           handleerr = CreateFile(redirerr.c_str(), FILE_WRITE_DATA, FILE_SHARE_READ|FILE_SHARE_WRITE, &inheritibility, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 
-        if (handleout != INVALID_HANDLE_VALUE or handleerr != INVALID_HANDLE_VALUE)
+          if (handleerr == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            cerr << "ENIGMA: Cannot open stderr redirection file. Error "
+                 << error << "\n";
+            close_redirect_handles();
+            return -1;
+          }
+        }
+
+        StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        StartupInfo.hStdOutput = handleout != INVALID_HANDLE_VALUE
+                                     ? handleout
+                                     : GetStdHandle(STD_OUTPUT_HANDLE);
+        StartupInfo.hStdError = handleerr != INVALID_HANDLE_VALUE
+                                    ? handleerr
+                                    : GetStdHandle(STD_ERROR_HANDLE);
+
+        if (!StartupInfo.hStdInput ||
+            StartupInfo.hStdInput == INVALID_HANDLE_VALUE)
         {
-          StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-          StartupInfo.hStdInput  = GetStdHandle((DWORD)-10);
-          StartupInfo.hStdOutput = handleout != INVALID_HANDLE_VALUE? handleout : GetStdHandle((DWORD)-11);
-          StartupInfo.hStdError  = handleerr != INVALID_HANDLE_VALUE? handleerr : GetStdHandle((DWORD)-12);
-
-          if (!StartupInfo.hStdInput or StartupInfo.hStdInput == INVALID_HANDLE_VALUE)
-          {
-            HANDLE conin = CreateFile("CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, FALSE, OPEN_EXISTING, 0, NULL);
-              if (!conin || conin == INVALID_HANDLE_VALUE) { cerr << "CreateFile(CONIN$) failed (Error" << (int)GetLastError() << ")" << std::endl; }
-            StartupInfo.hStdInput = conin;
+          conin = CreateFile("CONIN$", GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             &inheritibility, OPEN_EXISTING, 0, NULL);
+          if (conin == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            cerr << "ENIGMA: Cannot open CONIN$. Error "
+                 << error << "\n";
+            close_redirect_handles();
+            return -1;
           }
 
-          if (!StartupInfo.hStdOutput or StartupInfo.hStdOutput == INVALID_HANDLE_VALUE or !StartupInfo.hStdError or StartupInfo.hStdError == INVALID_HANDLE_VALUE)
-          {
-            HANDLE conout = CreateFile("CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, FALSE, OPEN_EXISTING, 0, NULL);
-              if (conout == INVALID_HANDLE_VALUE) { cerr << "CreateFile(CONOUT$) failed (Error " << (int)GetLastError() << ")" << std::endl; }
+          StartupInfo.hStdInput = conin;
+        }
 
-            if (!StartupInfo.hStdOutput or StartupInfo.hStdOutput == INVALID_HANDLE_VALUE)  StartupInfo.hStdOutput = conout;
-            if (!StartupInfo.hStdError  or StartupInfo.hStdError  == INVALID_HANDLE_VALUE)  StartupInfo.hStdError = conout;
+        if (!StartupInfo.hStdOutput ||
+            StartupInfo.hStdOutput == INVALID_HANDLE_VALUE ||
+            !StartupInfo.hStdError ||
+            StartupInfo.hStdError == INVALID_HANDLE_VALUE)
+        {
+          conout = CreateFile("CONOUT$", GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              &inheritibility, OPEN_EXISTING, 0, NULL);
+          if (conout == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            cerr << "ENIGMA: Cannot open CONOUT$. Error "
+                 << error << "\n";
+            close_redirect_handles();
+            return -1;
           }
+          if (!StartupInfo.hStdOutput ||
+              StartupInfo.hStdOutput == INVALID_HANDLE_VALUE)
+            StartupInfo.hStdOutput = conout;
+          if (!StartupInfo.hStdError ||
+              StartupInfo.hStdError == INVALID_HANDLE_VALUE)
+            StartupInfo.hStdError = conout;
         }
       }
 
@@ -232,12 +358,76 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       string Cenviron_flat;
       if (Cenviron)
       {
-        for (const char** i = Cenviron; *i; i++)
-          Cenviron_flat.append(*i),
-          Cenviron_flat.append(1,0);
-        
-        Cenviron_flat.append("LC_ALL=C");
-        Cenviron_flat.append(1,0); 
+        std::vector<string> environment;
+
+        try
+        {
+          for (const char** i = Cenviron; *i; ++i)
+          {
+            if (*i == nullptr)
+              break;
+
+            const string entry(*i);
+            
+           if (entry.empty())
+           return -1;           
+            
+            const size_t separator =
+                entry.find('=', entry[0] == '=' ? 1 : 0);
+
+            if (separator == string::npos || separator == 0)
+              return -1;
+
+            environment.push_back(entry);
+          }
+
+          // Add the default locale only when the caller
+          // has not supplied LC_ALL.
+          bool has_lc_all = false;
+          for (const string& entry : environment)
+          {
+            const size_t separator = entry.find('=');
+            if (separator != string::npos &&
+                separator == 6 &&
+                CompareStringOrdinal(
+                    entry.data(), 6, "LC_ALL", 6, TRUE) == CSTR_EQUAL)
+            {
+              has_lc_all = true;
+              break;
+            }
+          }
+
+          if (!has_lc_all)
+            environment.emplace_back("LC_ALL=C");
+
+          std::sort(environment.begin(), environment.end(),
+              [](const string& lhs, const string& rhs)
+              {
+                const size_t lhs_end =
+                    lhs.find('=', lhs[0] == '=' ? 1 : 0);
+                const size_t rhs_end =
+                    rhs.find('=', rhs[0] == '=' ? 1 : 0);
+
+                const int result = CompareStringOrdinal(
+                    lhs.data(), static_cast<int>(lhs_end),
+                    rhs.data(), static_cast<int>(rhs_end), TRUE);
+
+                return result == CSTR_LESS_THAN;
+              });
+
+          for (const string& entry : environment)
+          {
+            Cenviron_flat.append(entry);
+            Cenviron_flat.push_back('\0');
+          }
+
+          Cenviron_flat.push_back('\0');
+        }
+        catch (const std::bad_alloc&)
+        {
+          return -1;
+        }
+ 
         
         Cenviron_flat.append(1,0);
         Cenviron_use = (void*)Cenviron_flat.c_str();
@@ -249,35 +439,87 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       if (build_enable_stop)
         creationFlags |= CREATE_NEW_PROCESS_GROUP;
       string mutable_parameters = parameters;
-      if (CreateProcessA(NULL, mutable_parameters.empty() ? NULL :
+      if (CreateProcessA(application_name.c_str(),
+                         mutable_parameters.empty() ? NULL :
                          &mutable_parameters[0],
                          NULL,&inheritibility,TRUE,creationFlags,
                          Cenviron_use,NULL,&StartupInfo,&ProcessInformation))
       {
         DWORD timeout = build_enable_stop ? 10 : INFINITE;
-        while (WaitForSingleObject(ProcessInformation.hProcess, timeout) == WAIT_TIMEOUT) {
-          if (!build_stopping) continue;
-          DWORD pId = GetProcessId(ProcessInformation.hProcess);
-          GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pId);
-          WaitForSingleObject(ProcessInformation.hProcess, INFINITE);
+        DWORD wait_status = WAIT_FAILED;
+
+        for (;;) {
+          wait_status = WaitForSingleObject(
+              ProcessInformation.hProcess, timeout);
+
+          if (wait_status == WAIT_OBJECT_0)
+            break;
+
+          if (wait_status == WAIT_TIMEOUT) {
+            if (!build_stopping)
+              continue;
+
+            const DWORD process_id =
+                GetProcessId(ProcessInformation.hProcess);
+
+            if (process_id == 0 ||
+                !GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, process_id)) {
+              const DWORD error = GetLastError();
+              cerr << "ENIGMA: GenerateConsoleCtrlEvent failed: "
+                   << error << "\n";
+            }
+
+            wait_status = WaitForSingleObject(
+                ProcessInformation.hProcess, INFINITE);
+            break;
+          }
+
+          if (wait_status == WAIT_FAILED) {
+            const DWORD error = GetLastError();
+            cerr << "ENIGMA: WaitForSingleObject failed: "
+                 << error << "\n";
+          } else {
+            cerr << "ENIGMA: Unexpected process wait result: "
+                 << wait_status << "\n";
+          }
           break;
         }
-        GetExitCodeProcess(ProcessInformation.hProcess, &result);
+
+        if (wait_status != WAIT_OBJECT_0) {
+          CloseHandle(ProcessInformation.hProcess);
+          CloseHandle(ProcessInformation.hThread);
+          if (handleout != INVALID_HANDLE_VALUE)
+            CloseHandle(handleout);
+          if (handleerr != INVALID_HANDLE_VALUE &&
+              handleerr != handleout)
+            CloseHandle(handleerr);
+          return -1;
+        }
+
+        if (!GetExitCodeProcess(ProcessInformation.hProcess, &result)) {
+          const DWORD error = GetLastError();
+          cerr << "ENIGMA: GetExitCodeProcess failed: "
+               << error << "\n";
+          CloseHandle(ProcessInformation.hProcess);
+          CloseHandle(ProcessInformation.hThread);
+          if (handleout != INVALID_HANDLE_VALUE)
+            CloseHandle(handleout);
+          if (handleerr != INVALID_HANDLE_VALUE &&
+              handleerr != handleout)
+            CloseHandle(handleerr);
+          return -1;
+        }
+
         CloseHandle(ProcessInformation.hProcess);
         CloseHandle(ProcessInformation.hThread);
-        if (handleout != INVALID_HANDLE_VALUE)
-          CloseHandle(handleout);
-        if (handleerr != INVALID_HANDLE_VALUE &&
-            handleerr != handleout)
-          CloseHandle(handleerr);
+        close_redirect_handles();
       }
       else {
-        if (handleout != INVALID_HANDLE_VALUE)
-          CloseHandle(handleout);
-        if (handleerr != INVALID_HANDLE_VALUE &&
-            handleerr != handleout)
-          CloseHandle(handleerr);
-        cerr << "ENIGMA: Failed to create process `" << ename << "`: error " << (int)GetLastError() << ".\nCommand line: `" << parameters.c_str() << "`";
+        const DWORD error = GetLastError();
+        close_redirect_handles();
+        cerr << "ENIGMA: Failed to create process `" << ename
+             << "`: error " << error
+             << ".\nCommand line: `" << parameters.c_str() << "`";
         return -1;
       }
       return (int)result;
@@ -449,6 +691,9 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
     int e_exec(const char* fcmd, const char* *Cenviron)
     {
+      if (fcmd == nullptr)
+        return -1;
+		
       while (is_useless(*fcmd))
         fcmd++;
       if (!*fcmd)
@@ -474,8 +719,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         int redirchr = 0;
         string pcur = cutout_block(fcmd, pos, qued);
 
-
-        if (!redirchr and !qued and
+        if (!pcur.empty() && !redirchr && !qued &&
         (  ((pcur[0] == '>' or pcur.substr(0,2) == "1>") and (redirchr = 1))
         or ((pcur.substr(0,2) == "2>") and (redirchr = 2))
         or ((pcur.substr(0,2) == "&>") and (redirchr = 3))
@@ -520,6 +764,28 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
       // Cap our parameters
       argv[argc] = NULL;
+      +      // Prepare the environment before fork().
+      // The child should not allocate memory before execve().
+      vector<char*> usenviron;
+      try
+      {
+        if (Cenviron)
+          for (const char** i = Cenviron; *i; ++i)
+            usenviron.push_back(const_cast<char*>(*i));
+
+        if (environ)
+          for (char** i = environ; *i; ++i)
+            usenviron.push_back(*i);
+
+        usenviron.push_back(nullptr);
+      }
+      catch (const std::bad_alloc&)
+      {
+        for (int i = 1; i < argc; ++i)
+          free(argv[i]);
+        free(argv);
+        return -1;
+      }
 
       cout << "\n\n*********** EXECUTE \n";
       for (char **i = argv; *i; i++)
@@ -537,11 +803,11 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         return -1;
       }
       
-      if (build_enable_stop)
-        setpgid(0,0); // << new process group
-
       if (!fk)
       {
+        if (build_enable_stop && setpgid(0, 0) == -1)
+          _exit(127);
+		  
         // Redirect STDIN
         // Background process groups get SIGTTIN if
         // reading from the terminal.
@@ -585,23 +851,21 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           if (dup(creat(redirerr.c_str(),laxpermissions)) == -1) {}
         }
 
-        char** usenviron;
-        if (Cenviron)
-        {
-          size_t envl = 1;
-          for (char** i = environ;  *i; i++, envl++);
-          for (char** i = (char**)Cenviron; *i; i++, envl++);
-          usenviron = new char*[envl];
-          char ** dest = usenviron;
-          for (char ** i = (char**)Cenviron; *i; i++) *dest++ = *i;
-          for (char ** i = environ;  *i; i++) *dest++ = *i;
-          *dest = NULL;
-        }
-        else usenviron = environ;
+        execve(ename.c_str(),
+               argv,
+               usenviron.data());
 
-        execve(ename.c_str(), (char*const*)argv, (char*const*)usenviron);
+        // write() is async-signal-safe and suitable after fork().
+        static const char error_message[] =
+            "ENIGMA: execve() failed\n";
+        (void)write(STDERR_FILENO, error_message,
+                    sizeof(error_message) - 1);               
         _exit(127);
       }
+
+      if (build_enable_stop)
+        (void)setpgid(fk, fk);
+     
       bool process_finished = false;
       bool stop_sent = false;
 
