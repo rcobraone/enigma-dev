@@ -67,7 +67,7 @@ int lang_CPP::module_write_paths(const GameData &game, FILE *gameModule)
       static_cast<size_t>(std::numeric_limits<int>::max())) {
     user << "Too many paths for the game module format." << flushl;
     return 14;
-
+  }
   // Validate all point counts before writing anything.
   for (size_t i = 0; i < game.paths.size(); ++i) {
     if (game.paths[i]->points().size() >
@@ -77,9 +77,7 @@ int lang_CPP::module_write_paths(const GameData &game, FILE *gameModule)
            << flushl;
       return 14;
     }
-  }
-   
-  }
+   }
   //Magic Number
   if (fwrite("PTH ", 1, 4, gameModule) != 4) {
     user << "Failed to write paths module header." << flushl;
