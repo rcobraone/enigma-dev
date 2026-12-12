@@ -299,7 +299,6 @@ int lang_CPP::compile_parseAndLink(const GameData &game, CompileState &state) {
         edbg << " Done." << flushl;
     }
    }
-  }
 
   // Index parsed objects by name for lookup from instance object_types.
   map<string, parsed_object*> parsed_objects;
