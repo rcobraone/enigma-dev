@@ -47,94 +47,79 @@ static bool writei_checked(int x, FILE *f) {
 }
 
 int lang_CPP::module_write_sounds(const GameData &game, FILE *gameModule)
+
 {
   if (gameModule == nullptr) {
     return 1;
   }
-	
-	
-  // Now we're going to add sounds
-  edbg << game.sounds.size() << " Sounds:" << flushl;
-  for (size_t i = 0; i < game.sounds.size(); i++) {
-    edbg << " " << game.sounds[i].name << flushl;
-    fflush(stdout);
-  }
 
-  //Magic number
-  // Count only sounds that will actually be serialized.
+  edbg << game.sounds.size() << " Sounds:" << flushl;
+
+  // Validate all sounds before writing the SND chunk.
   size_t sound_count = 0;
   int sound_maxid = 0;
 
+ 
+
   for (size_t i = 0; i < game.sounds.size(); ++i) {
-    if (game.sounds[i].audio.empty()) {
+    edbg << " " << game.sounds[i].name << flushl;
+
+    if (game.sounds[i].id() > sound_maxid) {
+      sound_maxid = game.sounds[i].id();
+    }
+
+    const size_t sound_size = game.sounds[i].audio.size();
+
+    if (sound_size == 0) {
       continue;
+    }
+
+    if (sound_size >
+        static_cast<size_t>(std::numeric_limits<int>::max())) {
+      user << "Sound `" << game.sounds[i].name
+           << "' is too large for the game module format."
+           << flushl;
+      return 14;
+
     }
 
     if (sound_count >=
         static_cast<size_t>(std::numeric_limits<int>::max())) {
-      user << "Too many sounds for the game module format." << flushl;
+      user << "Too many sounds for the game module format."
+           << flushl;
       return 14;
     }
-
     ++sound_count;
   }
 
-  for (size_t i = 0; i < game.sounds.size(); ++i) {
-    if (game.sounds[i].id() > sound_maxid) {
-      sound_maxid = game.sounds[i].id();
-    }
-  }
+  const int sound_count32 = static_cast<int>(sound_count);
 
+  // Write SND chunk header.
   if (fwrite("SND ", 4, 1, gameModule) != 1) {
     return 1;
-  }
 
-  const int sound_count32 = static_cast<int>(sound_count);
+  }
 
   if (!writei_checked(sound_count32, gameModule) ||
       !writei_checked(sound_maxid, gameModule)) {
     return 1;
   }
 
+  // Write sound records.
   for (size_t i = 0; i < game.sounds.size(); ++i) {
-    const size_t sndsz = game.sounds[i].audio.size();
+    const size_t sound_size = game.sounds[i].audio.size();
 
-    if (sndsz == 0) {
+    if (sound_size == 0) {
       continue;
-    }
-
-    if (sndsz > static_cast<size_t>(std::numeric_limits<int>::max())) {
-    user << "Too many sounds for the game module format." << flushl;
-    return 14;
-  }
-  const int sound_count32 = static_cast<int>(sound_count);
-  fwrite(&sound_count32,4,1,gameModule);
-
-  int sound_maxid = 0;
-  for (size_t i = 0; i < sound_count; i++)
-    if (game.sounds[i].id() > sound_maxid)
-      sound_maxid = game.sounds[i].id();
-  fwrite(&sound_maxid,4,1,gameModule);
-
-  for (size_t i = 0; i < sound_count; i++) {
-    const size_t sndsz = game.sounds[i].audio.size();
-    if (!sndsz) {
-      user << "Sound `" << game.sounds[i].name << "' has no size. "
-              "It will be omitted from the game." << flushl;
-      continue;
-    }
-    if (sndsz > static_cast<size_t>(std::numeric_limits<int>::max())) {
-      user << "Sound `" << game.sounds[i].name
-           << "' is too large for the game module format." << flushl;
-      return 14;
     }
 
     if (!writei_checked(game.sounds[i].id(), gameModule) ||
-        !writei_checked(static_cast<int>(sndsz), gameModule)) {
+        !writei_checked(static_cast<int>(sound_size), gameModule)) {
       return 1;
     }
 
-    if (fwrite(game.sounds[i].audio.data(), 1, sndsz, gameModule) != sndsz) {
+    if (fwrite(game.sounds[i].audio.data(),
+               1, sound_size, gameModule) != sound_size) {
       return 1;
     }
   }
