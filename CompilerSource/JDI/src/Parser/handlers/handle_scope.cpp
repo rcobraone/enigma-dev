@@ -153,15 +153,20 @@ int jdip::context_parser::handle_scope(definition_scope *scope, token_t& token, 
           #if FATAL_ERRORS
             return 1;
           #else
-            int bc = 1;
-            while (bc) {
+            size_t bc = 1;
+            while (bc != 0) {
               token = read_next_token(scope);
               if (token.type == TT_ENDOFCODE) {
                 token.report_error(herr, "Expected closing brace before end of code.");
                 return 1;
               }
-              bc += token.type == TT_LEFTBRACE;
-              bc -= token.type == TT_RIGHTBRACE;
+
+              if (token.type == TT_LEFTBRACE) {
+                ++bc;
+              }
+              else if (token.type == TT_RIGHTBRACE) {
+                --bc;
+              }
             }
           #endif
         } break;
