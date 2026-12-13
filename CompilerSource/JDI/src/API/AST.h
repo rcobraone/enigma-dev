@@ -169,6 +169,7 @@ namespace jdip
       
       AST_Node_new(const full_type &type, AST_Node *position, AST_Node *bound);
       AST_Node_new();
+      virtual ~AST_Node_new();
     };
     struct AST_Node_delete: AST_Node_Unary {
       bool array; ///< True if we are delete[] rather than regular delete.

@@ -53,12 +53,20 @@ using namespace parse_bacics::visible;
 
 static inline string unescape(volatile const char* str, size_t len) {
   string res;
-  int pad = len && (*str == '"' || *str == '\'');
-  len -= pad;
+  size_t begin = 0;
+  size_t end = len;
+
+  if (len >= 2 &&
+      (str[0] == '"' || str[0] == '\'') &&
+      str[len - 1] == str[0]) {
+    begin = 1;
+    end = len - 1;
+  }
+
   //res.reserve(len);
-  for (size_t i = pad; i < len; ++i) {
+  for (size_t i = begin; i < end; ++i) {
     if (str[i] == '\\') { 
-      if (i + 1 >= len) { 
+      if (i + 1 >= end) {
         res.append(1, '\\'); 
         break; 
       } 
@@ -73,23 +81,32 @@ static inline string unescape(volatile const char* str, size_t len) {
         unsigned char accum;
         case '0': case '1':
         case '2': case '3': case '4': case '5': case '6': case '7':
-          for (accum = 0; str[i] >= '0' && str[i] <= '7' && accum < 040; ++i) {
+          for (accum = 0;
+               i < len &&
+               str[i] >= '0' &&
+               str[i] <= '7' &&
+               accum < 040;
+               ++i) {
             accum <<= 3;
             accum += str[i] - '0';
           }
+          --i;
           res.append(1, (char)accum);
           break;
         
         case '\n': break;
-        case '\r': if (str[++i] != '\n') --i; break;
+        case '\r':
+          if (i + 1 < len && str[i + 1] == '\n')
+            ++i;
+          break;
         default:   res.append(1, '\\');  --i; break;
-      }
-    } 
+      } 
     else 
       res.append(1, str[i]);
-  }
+ }
   return res;
-}
+  }
+
 inline long parselong(string s) {
   long res = 0;
   for (size_t i = 0; i < s.length(); ++i)
@@ -253,7 +270,10 @@ namespace jdip
         if (token.type == TT_LEFTPARENTH) {
           track(string("("));
           ann->position = parse_expression(ast, token, 0);
-          if (ann->position == NULL) return NULL;
+          if (ann->position == NULL) {
+            delete ann;
+            return NULL;
+          }
           if (token.type != TT_RIGHTPARENTH) {
             token.report_errorf(cparse->herr, "Expected closing parenthesis for placement new here before %s");
             delete ann; return NULL;
@@ -277,7 +297,10 @@ namespace jdip
           track(string("["));
           token = get_next_token();
           ann->bound = parse_expression(ast, token, 0);
-          if (ann->bound == NULL) return NULL;
+          if (ann->bound == NULL) {
+            delete ann;
+            return NULL;
+          }
           if (token.type != TT_RIGHTBRACKET) {
             token.report_errorf(cparse->herr, "Expected closing parenthesis for placement new here before %s");
             delete ann; return NULL;
@@ -492,6 +515,7 @@ namespace jdip
             left_node = ti;
             break;
           }
+         }
         }
           // Continue to next case
           
@@ -761,7 +785,7 @@ namespace jdip
     search_scope = scope;
     return !(ast->root = parse_expression(ast, token, precedence));
   }
-}
+
 
   //===========================================================================================================================
   //=: Evaluators :============================================================================================================
@@ -1249,6 +1273,18 @@ namespace jdip {
   AST_Node_Parameters::AST_Node_Parameters(): AST_Node(AT_PARAMLIST), func(NULL) {}
   AST_Node_new::AST_Node_new(const full_type &t, AST_Node *p, AST_Node *b): AST_Node(AT_NEW), alloc_type(t), position(p), bound(b) {}
   AST_Node_new::AST_Node_new(): AST_Node(AT_NEW), alloc_type(), position(NULL), bound(NULL) {}
+  AST_Node_new::~AST_Node_new() {
+    delete position;
+    delete bound;
+  }
+
+  AST_Node* AST_Node_new::duplicate() const {
+    return new AST_Node_new(
+      alloc_type,
+      position ? position->duplicate() : NULL,
+      bound ? bound->duplicate() : NULL
+    );
+  }    
   AST_Node_delete::AST_Node_delete(AST_Node* param, bool arr): AST_Node_Unary(param, arr? "delete" : "delete[]", AT_DELETE), array(arr) {}
   AST_Node_Subscript::AST_Node_Subscript(AST_Node* l, AST_Node *ind): AST_Node(AT_SUBSCRIPT), left(l), index(ind) {}
   AST_Node_Subscript::AST_Node_Subscript(): AST_Node(AT_SUBSCRIPT), left(NULL), index(NULL) {}
