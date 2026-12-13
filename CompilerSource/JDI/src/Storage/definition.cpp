@@ -27,7 +27,9 @@
 #include <cstddef>
 #include <memory>
 #include <new>
+#include <mutex>
 #include <cstdio>
+#include <limits>
 #include <typeinfo>
 #include <algorithm>
 #include <functional>
@@ -106,6 +108,7 @@ namespace jdi {
         ins.first->second =
             new definition_overload(name, parent, tp, rf,
                                     typeflags, flags | addflags);
+        ins.first->second->implementation = implementation;                            
       }
       catch (...) {
         overloads.erase(ins.first);
@@ -126,9 +129,12 @@ namespace jdi {
   definition_overload* definition_scope::overload_function(string fname, full_type &ft, unsigned inflags, const jdip::token_t& errtok, error_handler *herr) {
     definition_function *df;
     definition_overload *dov;
-    decpair dp = declare(fname, NULL);
-    if (dp.inserted)
-      dp.def = df = new definition_function(fname, this, inflags);
+    std::unique_ptr<definition_function> pending(
+        new definition_function(fname, this, inflags));
+    decpair dp = declare(fname, pending.get());
+    if (dp.inserted) {
+      df = pending.release();
+    }
     else {
       if (dp.def->flags & DEF_FUNCTION)
         df = (definition_function*)dp.def;
@@ -144,9 +150,12 @@ namespace jdi {
   
   definition_function* definition_scope::overload_function(string fname, definition_template* dtemp, unsigned inflags, const jdip::token_t& errtok, error_handler *herr) {
     definition_function *df;
-    decpair dp = declare(fname, NULL);
-    if (dp.inserted)
-      dp.def = df = new definition_function(fname, this, inflags);
+    std::unique_ptr<definition_function> pending(
+        new definition_function(fname, this, inflags));
+    decpair dp = declare(fname, pending.get());
+    if (dp.inserted) {
+      df = pending.release();
+    }
     else {
       if (dp.def->flags & DEF_FUNCTION)
         df = (definition_function*)dp.def;
@@ -287,6 +296,9 @@ namespace jdi {
   }
   
   definition_scope::using_node *definition_scope::use_namespace(definition_scope *ns) {
+    if (!ns)
+      return NULL;
+	  
     using_node *res;
     if (using_back)
       res = using_back = new using_node(ns, using_back);
@@ -295,6 +307,9 @@ namespace jdi {
     return res;
   }
   void definition_scope::unuse_namespace(definition_scope::using_node *n) {
+    if (!n)
+      return;
+	  
     if (using_back == n) using_back = n->prev;
     if (using_front == n) using_front = n->next;
     if (n->next) n->next->prev = n->prev;
@@ -377,7 +392,7 @@ namespace jdi {
   definition_tempparam::definition_tempparam(string p_name, definition_scope* p_parent, AST* defval, unsigned p_flags): definition_class(p_name, p_parent, p_flags | DEF_TEMPPARAM | DEF_DEPENDENT), default_assignment(defval) {}
   definition_tempparam::~definition_tempparam() { delete default_assignment; }
   
-  static int nest_count = 0;
+  static thread_local int nest_count = 0;
   struct nest_ { nest_() { ++nest_count; } ~nest_() { --nest_count; } };
   definition* definition_template::instantiate(const arg_key& key, const error_context &errc) {
     if (nest_count >= 128) {
@@ -468,6 +483,16 @@ namespace jdi {
       }     
     }
     
+    // An instantiation entry must contain a valid object
+    // before its definition can be accessed.
+    if (!ins.first->second || !ins.first->second->def) {
+      errc.report_error(
+        "Template `" + name +
+        "` has an incomplete instantiation."
+      );
+      return NULL;
+    }
+    
     definition *d = ins.first->second->def;
     return d;
   }
@@ -495,7 +520,7 @@ namespace jdi {
     arg_key res(ind_count);
     for (size_t i = 0; i < ind_count; ++i) {
       if (!arg_inds[i] || *arg_inds[i] == 0 ||
-          static_cast<size_t>(arg_inds[i][1]) >= src_key.size()) {
+          arg_inds[i][1] >= src_key.size()) {
         return arg_key();
       }
       res.put_node(i, src_key.begin()[arg_inds[i][1]]);
@@ -508,43 +533,58 @@ namespace jdi {
     size_t tmerit = 1;
     for (size_t i = 0; i < ind_count; ++i)
     {
-      int matchc = *arg_inds[i]; // The number of arguments this is matching
+      if (!arg_inds || !arg_inds[i])
+        return 0;
+
+      const size_t matchc = *arg_inds[i];
 
       if (matchc == 0)
         continue;
      
-      int o = arg_inds[i][1];
-      if (static_cast<size_t>(o) >= k.size())
+      const size_t o = arg_inds[i][1];
+      if (o >= k.size())
         return 0;
       
-     for (size_t j = 1; j <= *arg_inds[i]; ++j)
+     for (size_t j = 0; j < matchc; ++j)
       {
-        const unsigned index = arg_inds[i][j];
-        if (static_cast<size_t>(index) >= k.size())
+        const size_t index = arg_inds[i][j + 1];
+        if (index >= k.size())
           return 0;
 
         if (k[index] != k[o])
           return 0;
-    }      
-      if (matchc > 1)
+      }
+
+      if (matchc > 1) {
+        const size_t max_merit =
+            static_cast<size_t>(std::numeric_limits<int>::max());
+
+        if (matchc > max_merit - tmerit)
+          return std::numeric_limits<int>::max();
+
         tmerit += matchc;
+      }
     }
-    return tmerit;
+    return static_cast<int>(tmerit);
   }
   
 
   bool spec_key::same_as(const spec_key &other) {
-    if (ind_count != other.ind_count)
+    if (ind_count != other.ind_count ||
+        (ind_count != 0 && (!arg_inds || !other.arg_inds)))
       return false;
 
     for (size_t i = 0; i < ind_count; ++i) {
+      if (!arg_inds[i] || !other.arg_inds[i])
+        return false;
+		
       const unsigned count = *arg_inds[i];
 
       if (count != *other.arg_inds[i])
         return false;
 
-      for (size_t j = 1; j <= count; ++j) {
-        if (arg_inds[i][j] != other.arg_inds[i][j])
+      for (size_t j = 0; j < static_cast<size_t>(count); ++j) {
+        if (arg_inds[i][j + 1] != other.arg_inds[i][j + 1])
           return false;
       }
     }
@@ -660,18 +700,31 @@ namespace jdi {
         if (it->second && !(it->second->flags & DEF_TYPENAME))
       {
         value as = it->second->size_of(errc);
-        if (as.type == VT_INTEGER && as) // TODO: FIXME: This entire size thing is beans; an alignof() is needed.
-        {
-          size_t addsize, padsize;
-          addsize = (long)as;
-          padsize = (long)sz;
-          padsize += addsize - 1;
-          padsize /= addsize; padsize *= addsize;
-          padsize += addsize;
-          sz = (long)padsize;
-        }
-        else
+        if (as.type != VT_INTEGER)
           return VT_DEPENDENT;
+
+        const long addsize = static_cast<long>(as);
+        const long current = static_cast<long>(sz);
+
+        if (addsize < 0) {
+            errc.report_error("Negative class member size");
+            return VT_DEPENDENT;
+        }
+
+        if (addsize == 0)
+            continue;
+
+        const long remainder = current % addsize;
+        const long padding = remainder ? addsize - remainder : 0;
+        const long limit = (std::numeric_limits<long>::max)();
+
+        if (current > limit - padding ||
+            current + padding > limit - addsize) {
+            errc.report_error("Class size exceeds supported integer range");
+            return VT_DEPENDENT;
+        }
+
+        sz = current + padding + addsize;          
       }
     if (!sz)
       sz = 1L;
@@ -692,14 +745,26 @@ namespace jdi {
   }
 
   value definition_scope::size_of(const error_context &errc) {
-    size_t sz = 0;
+    long sz = 0;
     for (defiter it = members.begin(); it != members.end(); ++it)
         if (it->second && !(it->second->flags & DEF_TYPENAME)) { 
         value szadd = it->second->size_of(errc);
-        if (szadd.type == VT_INTEGER)
-          sz += (long)szadd;
+    if (szadd.type != VT_INTEGER)
+      return VT_DEPENDENT;
+          const long add = static_cast<long>(szadd);
+    if (add < 0) {
+      errc.report_error("Negative definition size");
+      return VT_DEPENDENT;
+    }
+
+    if (add > (std::numeric_limits<long>::max)() - sz) {
+      errc.report_error("Definition size exceeds the supported integer range");
+      return VT_DEPENDENT;
+    }
+
+    sz += add;          
       }
-    return (long)sz;
+    return sz;
   }
 
   value definition_template::size_of(const error_context &errc) {
@@ -712,15 +777,36 @@ namespace jdi {
   }
 
   value definition_union::size_of(const error_context &errc) {
-    size_t sz = 0;
+    long sz = 0;
     for (defiter it = members.begin(); it != members.end(); ++it)
-      if (it->second && !(it->second->flags & DEF_TYPENAME))
-        sz = max((long)sz, (long)it->second->size_of(errc));
-    return (long)sz;
+      if (it->second && !(it->second->flags & DEF_TYPENAME)) {
+        value member_size = it->second->size_of(errc);
+
+        if (member_size.type != VT_INTEGER)
+          return VT_DEPENDENT;
+
+        const long current_size = static_cast<long>(member_size);
+
+        if (current_size < 0) {
+          errc.report_error("Negative union member size");
+          return VT_DEPENDENT;
+        }
+
+        sz = max(sz, current_size);
+      }
+    return sz;
   }
   
-  value definition_atomic::size_of(const error_context &) {
-    return (long)sz;
+  value definition_atomic::size_of(const error_context &errc) {
+  if (sz > static_cast<size_t>(
+          (std::numeric_limits<long>::max)())) {
+    errc.report_error(
+        "Atomic definition size exceeds the supported integer range"
+    );
+    return VT_DEPENDENT;
+  }
+
+  return static_cast<long>(sz);
   }
   
   value definition_hypothetical::size_of(const error_context &) {
@@ -731,7 +817,7 @@ namespace jdi {
   //======: String printers :===============================================================================
   //========================================================================================================
   
-  inline string tostr(int x) { char buf[16]; sprintf(buf, "%d", x); return buf; }
+  inline string tostr(size_t x) { return std::to_string(x); }
   inline unsigned dl(unsigned l) { return l == unsigned(-1)? l:l-1; }
   
   string definition::toString(unsigned, unsigned indent) const {
@@ -870,39 +956,42 @@ namespace jdi {
   string definition_union::kind() const     { return "union"; }
   string definition_valued::kind() const    { return "constant"; }
   
-  
-  static map<int, string> flagnamemap;
+
   string flagnames(unsigned flags) {
-    if (flagnamemap.empty()) {
-      unsigned d = DEF_TYPENAME;
-      switch (d) {
-        case DEF_TYPENAME:     flagnamemap[DEF_TYPENAME]     = "DEF_TYPENAME";
-        case DEF_NAMESPACE:    flagnamemap[DEF_NAMESPACE]    = "DEF_NAMESPACE";
-        case DEF_CLASS:        flagnamemap[DEF_CLASS]        = "DEF_CLASS";
-        case DEF_ENUM:         flagnamemap[DEF_ENUM]         = "DEF_ENUM";
-        case DEF_UNION:        flagnamemap[DEF_UNION]        = "DEF_UNION";
-        case DEF_SCOPE:        flagnamemap[DEF_SCOPE]        = "DEF_SCOPE";
-        case DEF_TYPED:        flagnamemap[DEF_TYPED]        = "DEF_TYPED";
-        case DEF_FUNCTION:     flagnamemap[DEF_FUNCTION]     = "DEF_FUNCTION";
-        case DEF_OVERLOAD:     flagnamemap[DEF_OVERLOAD]     = "DEF_OVERLOAD";
-        case DEF_VALUED:       flagnamemap[DEF_VALUED]       = "DEF_VALUED";
-        case DEF_EXTERN:       flagnamemap[DEF_EXTERN]       = "DEF_EXTERN";
-        case DEF_TEMPLATE:     flagnamemap[DEF_TEMPLATE]     = "DEF_TEMPLATE";
-        case DEF_TEMPPARAM:    flagnamemap[DEF_TEMPPARAM]    = "DEF_TEMPPARAM";
-        case DEF_HYPOTHETICAL: flagnamemap[DEF_HYPOTHETICAL] = "DEF_HYPOTHETICAL";
-        case DEF_DEPENDENT:    flagnamemap[DEF_DEPENDENT]    = "DEF_DEPENDENT";
-        case DEF_PRIVATE:      flagnamemap[DEF_PRIVATE]      = "DEF_PRIVATE";
-        case DEF_PROTECTED:    flagnamemap[DEF_PROTECTED]    = "DEF_PROTECTED";
-        case DEF_INCOMPLETE:   flagnamemap[DEF_INCOMPLETE]   = "DEF_INCOMPLETE";
-        case DEF_ATOMIC:       flagnamemap[DEF_ATOMIC]       = "DEF_ATOMIC";
-        default: ;
-      }
-    }
+    static const map<int, string> flagnamemap = [] {
+      map<int, string> names;
+      names.emplace(DEF_TYPENAME, "DEF_TYPENAME");
+      names.emplace(DEF_NAMESPACE, "DEF_NAMESPACE");
+      names.emplace(DEF_CLASS, "DEF_CLASS");
+      names.emplace(DEF_ENUM, "DEF_ENUM");
+      names.emplace(DEF_UNION, "DEF_UNION");
+      names.emplace(DEF_SCOPE, "DEF_SCOPE");
+      names.emplace(DEF_TYPED, "DEF_TYPED");
+      names.emplace(DEF_FUNCTION, "DEF_FUNCTION");
+      names.emplace(DEF_OVERLOAD, "DEF_OVERLOAD");
+      names.emplace(DEF_VALUED, "DEF_VALUED");
+      names.emplace(DEF_EXTERN, "DEF_EXTERN");
+      names.emplace(DEF_TEMPLATE, "DEF_TEMPLATE");
+      names.emplace(DEF_TEMPPARAM, "DEF_TEMPPARAM");
+      names.emplace(DEF_HYPOTHETICAL, "DEF_HYPOTHETICAL");
+      names.emplace(DEF_DEPENDENT, "DEF_DEPENDENT");
+      names.emplace(DEF_PRIVATE, "DEF_PRIVATE");
+      names.emplace(DEF_PROTECTED, "DEF_PROTECTED");
+      names.emplace(DEF_INCOMPLETE, "DEF_INCOMPLETE");
+      names.emplace(DEF_ATOMIC, "DEF_ATOMIC");
+      return names;
+    }();
+
     string res;
     bool hadone = false;
     for (int i = 1; i < (1 << 30); i <<= 1)
-      if (flags & i)
-        res += (hadone? " | " : "") + flagnamemap[i], hadone = true;
+      if (flags & i) {
+        const auto it = flagnamemap.find(i);
+        if (it != flagnamemap.end()) {
+          res += (hadone ? " | " : "") + it->second;
+          hadone = true;
+        }
+      }
     return res;
   }
 }
@@ -910,7 +999,7 @@ namespace jdi {
 #ifdef CUSTOM_MEMORY_MANAGEMENT
 struct memblock {
   alignas(std::max_align_t)
-  char data[sizeof(jdi::definition) << 7];
+  char data[sizeof(jdi::definition) * 128];
   char *atpt;
   memblock *next;
   static void *getnew(size_t sz);
@@ -922,31 +1011,32 @@ void *memblock::getnew(size_t sz) {
   if (sz > sizeof(data))
     throw std::bad_alloc();
 
-  const size_t used =
-      static_cast<size_t>(atmem->atpt - atmem->data);
+  static std::mutex allocation_mutex;
+  std::lock_guard<std::mutex> lock(allocation_mutex);
 
-  const size_t available = sizeof(atmem->data) - used;
+  for (;;) {
+    const size_t used =
+        static_cast<size_t>(atmem->atpt - atmem->data);
 
-  void *candidate = atmem->atpt;
-  size_t space = available;
+    const size_t available = sizeof(atmem->data) - used;
+    void *candidate = atmem->atpt;
+    size_t space = available;
 
-  if (std::align(
-          alignof(std::max_align_t),
-          sz,
-          candidate,
-          space)) {
+    if (std::align(
+            alignof(std::max_align_t),
+            sz,
+            candidate,
+            space)) {
 
-    char *result = static_cast<char*>(candidate);
-    atmem->atpt = result + sz;
+      char *result = static_cast<char*>(candidate);
+      atmem->atpt = result + sz;
+      return result;
+    }
 
-    return result;
+    memblock* next_block = new memblock();
+    atmem->next = next_block;
+    atmem = next_block;
   }
-
-  memblock* next_block = new memblock();
-  atmem->next = next_block;
-  atmem = next_block;
-
-  return getnew(sz);
 }
 
 void *jdi::definition::operator new(size_t sz) {
