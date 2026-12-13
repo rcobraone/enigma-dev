@@ -191,36 +191,9 @@ namespace jdi {
         new specialization(**it, new_spec_temp)
       );
     }
-    for (institer it = instantiations.begin(); it != instantiations.end(); ++it) {
-      if (!it->second)
-        continue;
-
-      instantiation *src = it->second;
-      instantiation *dst = new instantiation();
-
-      if (src->def) {
-        dst->def = src->def->duplicate(n);
-        n[src->def] = dst->def;
-      }
-
-      dst->parameter_defs.reserve(src->parameter_defs.size());
-      for (vector<definition*>::const_iterator p = src->parameter_defs.begin();
-           p != src->parameter_defs.end(); ++p) {
-        if (*p) {
-          definition *np = (*p)->duplicate(n);
-          n[*p] = np;
-          dst->parameter_defs.push_back(np);
-        } else {
-          dst->parameter_defs.push_back(NULL);
-        }
-      }
-
-      res->instantiations.insert(
-        pair<arg_key, instantiation*>(it->first, dst)
-      );
-    }
+ 
     // Instantiations are a cache and own their definitions.
-    // They are intentionally not copied.
+    // The existing instantiations above are duplicated into the new template.
   
     return res;
   }
@@ -263,12 +236,7 @@ namespace jdi {
       new definition_hypothetical(name, parent, flags, def ? def->duplicate() : NULL);
     n[this] = res; return res;
   }
-  
-   definition* definition_atomic::duplicate(remap_set &) const {
-     return this;
-
-   } 
-  
+   
   //========================================================================================================
   //======: Re-map Functions :==============================================================================
   //========================================================================================================
