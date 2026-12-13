@@ -70,9 +70,9 @@ int lang_CPP::module_write_paths(const GameData &game, FILE *gameModule)
   }
   // Validate all point counts before writing anything.
   for (size_t i = 0; i < game.paths.size(); ++i) {
-    if (game.paths[i]->points().size() >
+    if (static_cast<size_t>(game.paths[i]->points().size()) >
         static_cast<size_t>(std::numeric_limits<int>::max())) {
-      user << "Path `" << game.paths[i]->name
+      user << "Path `" << game.paths[i].name
            << "' contains too many points for the game module format."
            << flushl;
       return 14;
@@ -115,7 +115,7 @@ int lang_CPP::module_write_paths(const GameData &game, FILE *gameModule)
     // Track how many path points we're copying
     const size_t point_count = game.paths[i]->points().size();
     if (point_count > static_cast<size_t>(std::numeric_limits<int>::max())) {
-      user << "Path `" << game.paths[i]->name
+      user << "Path `" << game.paths[i].name
            << "' contains too many points for the game module format." << flushl;
       return 14;
     }
