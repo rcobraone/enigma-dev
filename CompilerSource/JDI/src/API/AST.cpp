@@ -38,6 +38,7 @@
 #include <cstring>
 #include <cstdio>
 #include <map>
+#include <cerrno>
 
 using namespace std;
 using namespace jdip;
@@ -82,7 +83,7 @@ static inline string unescape(volatile const char* str, size_t len) {
         case '0': case '1':
         case '2': case '3': case '4': case '5': case '6': case '7':
           for (accum = 0;
-               i < len &&
+               i < end &&
                str[i] >= '0' &&
                str[i] <= '7' &&
                accum < 040;
@@ -96,7 +97,7 @@ static inline string unescape(volatile const char* str, size_t len) {
         
         case '\n': break;
         case '\r':
-          if (i + 1 < len && str[i + 1] == '\n')
+          if (i + 1 < end && str[i + 1] == '\n')
             ++i;
           break;
         default:   res.append(1, '\\');  --i; break;
@@ -108,10 +109,11 @@ static inline string unescape(volatile const char* str, size_t len) {
   }
 
 inline long parselong(string s) {
-  long res = 0;
+  unsigned long res = 0;
   for (size_t i = 0; i < s.length(); ++i)
-    res <<= 8, res |= s[i];
-  return res;
+ res = (res << 8) |
+       static_cast<unsigned char>(s[i]);
+  return static_cast<long>(res);
 }
 
 namespace jdip
@@ -197,7 +199,13 @@ namespace jdip
         }
         track(ct);
         token = get_next_token();
-        myroot = new AST_Node_Unary(parse_expression(ast, token, op.prec_unary_pre), ct, true);
+        AST_Node* operand = parse_expression(ast, token, op.prec_unary_pre);
+        if (!operand) {
+          token.report_error(cparse->herr,
+              "Expected operand after unary operator " + ct);
+          return NULL;
+        }
+        myroot = new AST_Node_Unary(operand, ct, true);
         read_next = true;
       } break;
       
@@ -226,14 +234,26 @@ namespace jdip
         if (myroot->type == AT_TYPE) {
           AST_Node_Type *ad = (AST_Node_Type*)myroot;
           token = get_next_token(); read_next = true;
-          AST_Node_Cast *nr = new AST_Node_Cast(parse_expression(ast, token, symbols["(cast)"].prec_unary_pre));
+          AST_Node* cast_operand =
+              parse_expression(ast, token, symbols["(cast)"].prec_unary_pre);
+          if (!cast_operand) {
+            delete myroot;
+            return NULL;
+          }
+          AST_Node_Cast *nr = new AST_Node_Cast(cast_operand);
           nr->cast_type.swap(ad->dec_type); nr->content = nr->cast_type.toString();
           delete myroot; myroot = nr;
         }
         else if (myroot->type == AT_DEFINITION && (((AST_Node_Definition*)myroot)->def->flags & DEF_TYPENAME)) {
           AST_Node_Definition *ad = (AST_Node_Definition*)myroot;
           token = get_next_token(); read_next = true;
-          AST_Node_Cast *nr = new AST_Node_Cast(parse_expression(ast, token, symbols["(cast)"].prec_unary_pre));
+          AST_Node* cast_operand =
+              parse_expression(ast, token, symbols["(cast)"].prec_unary_pre);
+          if (!cast_operand) {
+            delete myroot;
+            return NULL;
+          }
+          AST_Node_Cast *nr = new AST_Node_Cast(cast_operand);
           nr->cast_type.def = ad->def; nr->content = nr->cast_type.toString();
           delete myroot; myroot = nr;
         }
@@ -243,9 +263,18 @@ namespace jdip
       
       case TT_LEFTBRACKET:
       case TT_LEFTBRACE: {
+        const int closing_token =
+            token.type == TT_LEFTBRACKET ? TT_RIGHTBRACKET : TT_RIGHTBRACE;		  
         AST_Node_Array* array = new AST_Node_Array();
+        const auto closing_token = 
+            token.type == TT_LEFTBRACKET ? TT_RIGHTBRACKET : TT_RIGHTBRACE; 
+        const auto other_closing_token = 
+            token.type == TT_LEFTBRACKET ? TT_RIGHTBRACE : TT_RIGHTBRACKET;         
         token = get_next_token();
-        while (token.type != TT_RIGHTBRACE and token.type != TT_SEMICOLON and token.type != TT_ENDOFCODE) {
+        while (token.type != closing_token && 
+               token.type != other_closing_token && 
+               token.type != TT_SEMICOLON && 
+               token.type != TT_ENDOFCODE) { 
           AST_Node* n = parse_expression(ast, token, precedence::comma + 1);
           if (!n) {
             token.report_error(cparse->herr, "Expected expression for array element");
@@ -253,12 +282,16 @@ namespace jdip
           }
           array->elements.push_back(n);
           if (token.type != TT_COMMA) {
-            if (token.type == TT_RIGHTBRACE) break;
+            if (token.type == closing_token) break;
             token.report_errorf(cparse->herr, "Expected comma to separate array elements before %s");
             FATAL_RETURN(array); break;
           }
           else token = get_next_token();
         }
+        if (token.type != closing_token) { 
+          token.report_error(cparse->herr, "Expected matching closing bracket for array initializer"); 
+          FATAL_RETURN(array); 
+        }         
         at = AT_ARRAY;
         myroot = array;
       }
@@ -275,7 +308,7 @@ namespace jdip
             return NULL;
           }
           if (token.type != TT_RIGHTPARENTH) {
-            token.report_errorf(cparse->herr, "Expected closing parenthesis for placement new here before %s");
+            token.report_errorf(cparse->herr, "Expected closing bracket for array allocation before %s"); 
             delete ann; return NULL;
           }
           track(string(")"));
@@ -288,9 +321,12 @@ namespace jdip
           if (token.content.len != 1 or *token.content.str != '*') {
             stillgoing = false;
             break;
-          }
+          }        
           else
+          {
             ann->alloc_type.refs.push(ref_stack::RT_POINTERTO);
+            token = get_next_token();
+		  }
         }
         
         if (stillgoing and token.type == TT_LEFTBRACKET) {
@@ -321,7 +357,14 @@ namespace jdip
             return NULL;
           }
         }
-        myroot = new AST_Node_delete(parse_expression(ast, token, precedence::unary_pre), is_array);
+        AST_Node* operand =
+            parse_expression(ast, token, precedence::unary_pre);
+        if (!operand) {
+          token.report_error(cparse->herr,
+              "Expected expression after delete operator");
+          return NULL;
+        }
+        myroot = new AST_Node_delete(operand, is_array);
       } break;
       
       case TT_COMMA:
@@ -364,14 +407,25 @@ namespace jdip
           if (token.type == TT_LEFTPARENTH) {
               token = get_next_token(); track(string("(")); 
               full_type ft = cparse->read_fulltype(token, search_scope);
-              myroot = new AST_Node_sizeof(new AST_Node_Type(ft), not_result);
-              if (token.type != TT_RIGHTPARENTH)
+              if (token.type != TT_RIGHTPARENTH) { 
                 token.report_errorf(cparse->herr, "Expected closing parenthesis to sizeof before %s");
-              else { track(string(")")); }
+                return NULL; 
+              } 
+              track(string(")")); 
+              myroot = new AST_Node_sizeof(new AST_Node_Type(ft), not_result); 
               token = get_next_token();
           }
           else
             myroot = new AST_Node_sizeof(parse_expression(ast, token,precedence::unary_pre), not_result);
+          {
+            AST_Node* sizeof_operand =
+                parse_expression(ast, token, precedence::unary_pre);
+            if (!sizeof_operand) {
+              token.report_error(cparse->herr, "Expected operand after sizeof");
+              return NULL;
+            }
+            myroot = new AST_Node_sizeof(sizeof_operand, not_result);
+          }           
           at = AT_UNARY_PREFIX;
           read_next = true;
       } break;
@@ -404,6 +458,13 @@ namespace jdip
         }
         token = get_next_token();
         myroot = new AST_Node_Cast(parse_expression(ast, token, 0), casttype, mode);
+        AST_Node* operand = parse_expression(ast, token, 0);
+        if (!operand) {
+          token.report_error(cparse->herr,
+              "Expected expression inside cast");
+          return NULL;
+        }
+        myroot = new AST_Node_Cast(operand, casttype, mode);        
         if (token.type != TT_RIGHTPARENTH) {
           token.report_errorf(cparse->herr, "Expected closing parenthesis for cast expression before %s");
           delete myroot;
@@ -431,6 +492,10 @@ namespace jdip
       case TT_INVALID: default: token.report_error(cparse->herr, "Invalid token type returned!");
         return NULL;
     }
+    if (!myroot) {
+      return NULL;
+    }
+    
     if (!handled_basics)
       token_basics(
         myroot->type = at,
@@ -499,17 +564,32 @@ namespace jdip
             
             bool gtio = ast->tt_greater_is_op;
             ast->tt_greater_is_op = false;
+            bool closed = false;
             for (;;) {
               AST_Node *p = parse_expression(ast, token, precedence::comma + 1);
-              if (p == NULL) break;
+              
+              if (p == NULL) {
+                ast->tt_greater_is_op = gtio;
+                delete ti;
+                return NULL;
+              }
               ti->params.push_back(p);
-              if (token.type == TT_GREATERTHAN)
-              { token = get_next_token(); break; }
-              if (token.type == TT_COMMA)
-              { token = get_next_token(); continue; }
+              if (token.type == TT_GREATERTHAN){
+				  token = get_next_token(); 
+				  closed = true; 
+				  break; }
+              if (token.type == TT_COMMA){
+              token = get_next_token(); 
+              continue; 
+              }
               token.report_errorf(cparse->herr, "Expected closing triangle bracket before %s");
               break;
             }
+            if (!closed) {
+              ast->tt_greater_is_op = gtio;
+              delete ti;
+              return NULL;
+            }            
             track(string(">"));
             ast->tt_greater_is_op = gtio;
             left_node = ti;
@@ -529,6 +609,11 @@ namespace jdip
           }
           if (left_node->type == AT_DEFINITION) {
             AST_Node_Definition *ad = (AST_Node_Definition*)left_node;
+            if (!ad->def) {
+              token.report_error(cparse->herr, "Invalid definition in expression");
+              delete left_node;
+              return NULL;
+            }            
             if (ad->def->flags & DEF_TYPENAME) {
               full_type cme(ad->def);
               left_node = new AST_Node_Type(cme);
@@ -667,7 +752,14 @@ namespace jdip
                   #endif
                   track(string("("));
                   token = get_next_token();
-                  AST_Node_Cast* nr = new AST_Node_Cast(parse_expression(ast, token, 0), ft);
+                  AST_Node* operand = parse_expression(ast, token, 0);
+                  if (!operand) {
+                    token.report_error(cparse->herr,
+                        "Expected expression inside cast");
+                    delete left_node;
+                    return NULL;
+                  }
+                  AST_Node_Cast* nr = new AST_Node_Cast(operand, ft);
                   if (token.type != TT_RIGHTPARENTH)
                     token.report_errorf(cparse->herr, "Expected closing parenthesis before %s");
                   else token = get_next_token();
@@ -802,26 +894,51 @@ namespace jdi {
 }
 
 namespace jdip {
+	
+static bool parse_integer_literal(
+    const string& text,
+    int base,
+    long& result)
+{
+    if (text.empty())
+        return false;
+
+    errno = 0;
+    char* end = NULL;
+
+    const long parsed = strtol(text.c_str(), &end, base);
+
+    if (errno == ERANGE || end == text.c_str() || *end != '\0')
+        return false;
+
+    result = parsed;
+    return true;
+}	
   value AST_Node::eval(const error_context &errc) const {
     if (type == AT_DECLITERAL) {
       dec_literal:
+      if (content.empty()) {
+        errc.report_error("Cannot evaluate an empty numeric literal");
+        return value();
+      }
+      
       if (is_letter(content[content.length() - 1])) {
         bool is_float = false;
-        char *number = (char*)alloca(content.length());
-        memcpy(number, content.c_str(), content.length() * sizeof(char));
+        string number = content;
         // This block will fail if the number is all letters--but we know it isn't.
-        for (char *i = number + content.length() - 1; is_letter(*i); --i) {
-          if (*i == 'f' or *i == 'd' or  *i == 'F' or *i == 'D')
+        for (size_t i = number.length(); i > 0 && is_letter(number[i - 1]); --i) {
+          char suffix = number[i - 1];
+          if (suffix == 'f' or suffix == 'd' or suffix == 'F' or suffix == 'D')
             is_float = true;
-          *i = 0;
+          number[i - 1] = '\0';;
         }
         if (!is_float)
           for (size_t i = 0; i < content.length(); i++)
             if (content[i] == '.' or  content[i] == 'E' or content[i] == 'e')
               is_float = true;
         if (is_float)
-          return value(atof(number));
-        return value(atol(number));
+          return value(atof(number.c_str()));
+        return value(atol(number.c_str()));
       }
       if (content.find('.', 0) != string::npos)
         return value(atof(content.c_str()));
@@ -830,10 +947,21 @@ namespace jdip {
     if (type == AT_OCTLITERAL) {
       if (content.length() == 1)
         goto dec_literal; // A single octal digit is no different from a decimal digit
-      return value(strtol(content.c_str(),NULL,8));
+      long parsed = 0;
+      if (!parse_integer_literal(content, 8, parsed)) {
+        errc.report_error("Invalid or out-of-range octal integer literal");
+        return value();
+      }
+      return value(parsed);
     }
-    if (type == AT_HEXLITERAL)
-      return value(strtol(content.c_str(),NULL,16));
+    if (type == AT_HEXLITERAL) {
+      long parsed = 0;
+      if (!parse_integer_literal(content, 16, parsed)) {
+        errc.report_error("Invalid or out-of-range hexadecimal integer literal");
+        return value();
+      }
+      return value(parsed);
+    }
     if (type == AT_STRLITERAL)
       return value(content);
     if (type == AT_CHRLITERAL)
@@ -903,20 +1031,25 @@ namespace jdip {
       errc.report_error("No operand to unary (operator" + content + ")!");
       return value();
     }
+    symbol_iter si = symbols.find(content);
+    if (si == symbols.end()) {
+      errc.report_error("Unknown unary operator: " + content);
+      return value();
+    }    
     if (prefix) {
-      if (!symbols[content].operate_unary_pre) {
+      if (!si->second.operate_unary_pre) {
         errc.report_error("No method to unary (operator" + content + ")!");
         return value();
       }
-      value b4 = operand->eval(errc), after = symbols[content].operate_unary_pre(b4);
+      value b4 = operand->eval(errc), after = si->second.operate_unary_pre(b4);
       return after;
     }
     else {
-      if (!symbols[content].operate_unary_post) {
+      if (!si->second.operate_unary_post) {
         errc.report_error("No method to unary (operator" + content + ")!");
         return value();
       }
-      value b4 = operand->eval(errc), after = symbols[content].operate_unary_post(b4);
+      value b4 = operand->eval(errc), after = si->second.operate_unary_post(b4);
       return after;
     }
   }
@@ -972,7 +1105,15 @@ namespace jdip {
     return value();
   }
   value AST_Node_Array::eval(const error_context &errc) const {
-    return elements.size()? elements.front()->eval(errc) : value(0l);
+    if (elements.empty())
+      return value(0l);
+
+    if (!elements.front()) {
+      errc.report_error("Invalid array expression: null element");
+      return value();
+    }
+
+    return elements.front()->eval(errc);
   }
   value AST_Node_new::eval(const error_context &errc) const {
     if (!position) {
@@ -987,10 +1128,21 @@ namespace jdip {
   }
   value AST_Node_Subscript::eval(const error_context &errc) const
   {
+   if (!left || !index) {
+   errc.report_error("Invalid array subscript: missing operand");
+   return value();
+   }
+	  
     value iv = index->eval(errc);
     if (iv.type != VT_INTEGER)
       return value();
-    size_t ivl = (size_t)(long)iv;
+      
+    const long signed_index = (long)iv;
+    if (signed_index < 0) {
+      errc.report_error("Negative array index");
+      return value();
+    }
+    const size_t ivl = static_cast<size_t>(signed_index);
       
     if (left->type == AT_ARRAY)
     {
@@ -1000,7 +1152,12 @@ namespace jdip {
                         + " of array of size " + value(long(la->elements.size())).toString());
         return value();
       }
-      return la->elements[ivl]->eval(errc);
+      AST_Node* element = la->elements[ivl];
+      if (!element) {
+        errc.report_error("Invalid array expression: null element");
+        return value();
+      }
+      return element->eval(errc);
     }
     else
     {
@@ -1043,9 +1200,9 @@ namespace jdip {
     full_type res;
     res.def = builtin_type__int;
     res.flags = 0;
-    for (size_t i = content.length(); i and is_letter(content[i]); --i)
-      if (content[i] == 'l' or content[i] == 'L') res.flags |= builtin_flag__long;
-      else if (content[i] == 'u' or content[i] == 'U') res.flags |= builtin_flag__unsigned;
+    for (size_t i = content.length(); i > 0 && is_letter(content[i - 1]); --i)
+      if (content[i - 1] == 'l' or content[i - 1] == 'L') res.flags |= builtin_flag__long;
+      else if (content[i - 1] == 'u' or content[i - 1] == 'U') res.flags |= builtin_flag__unsigned;
     if (type == AT_DECLITERAL)
       for (size_t i = 0; i < content.length(); ++i)
         if (content[i] == '.' or content[i] == 'e' or content[i] == 'E') {
@@ -1059,10 +1216,19 @@ namespace jdip {
   
   full_type AST_Node_Binary::coerce(const error_context &errc) const {
     //TODO: Implement using operator() functions.
+    if (!left) {
+      errc.report_error("Invalid binary expression: missing left operand");
+      return full_type();
+    }    
     return left->coerce(errc);
   }
   
   full_type AST_Node_Scope::coerce(const error_context &errc) const {
+    if (!left || !right) { 
+      errc.report_error("Invalid operands to scope resolution"); 
+      return full_type(); 
+    } 
+ 	  
     full_type res = left->coerce(errc);
     if (!res.def)
       return errc.report_error("Scope to access is NULL!"), full_type();
@@ -1083,7 +1249,7 @@ namespace jdip {
       if (scp->flags & DEF_DEPENDENT)
         return arg_key::abstract;
       errc.report_error("Scope `" + scp->name + "' (`" + left->toString() + "') has no member `" + right->content + "'");
-      scp->find_local(right->content);
+      return full_type();
     }
     return res;
   }
@@ -1092,8 +1258,13 @@ namespace jdip {
     return cast_type;
   }
   
-  full_type AST_Node_Definition::coerce(const error_context &) const {
+  full_type AST_Node_Definition::coerce(const error_context &errc) const {
     full_type res;
+    if (!def) {
+      errc.report_error("Cannot determine type of null definition");
+      return full_type();
+    }
+    
     if (def->flags & DEF_TYPED) {
       res.def = ((definition_typed*)def)->type;
       res.refs.copy(((definition_typed*)def)->referencers);
@@ -1106,15 +1277,20 @@ namespace jdip {
   
   full_type AST_Node_Parameters::coerce(const error_context &errc) const {
     #ifdef DEBUG_MODE
-      if (func->type != AT_DEFINITION or !((AST_Node_Definition*)func)->def or !(((AST_Node_Definition*)func)->def->flags & DEF_FUNCTION)) {
+      if (!func || func->type != AT_DEFINITION or !((AST_Node_Definition*)func)->def or !(((AST_Node_Definition*)func)->def->flags & DEF_FUNCTION)) {
         errc.report_error("Left-hand of parameter list not a function");
         return full_type();
       }
     #endif
     vector<full_type> param_types;
     param_types.reserve(params.size());
-    for (vector<AST_Node*>::const_iterator it = params.begin(); it != params.end(); ++it)
+    for (vector<AST_Node*>::const_iterator it = params.begin(); it != params.end(); ++it) {
+      if (!*it) {
+        errc.report_error("Invalid function call: null argument");
+        return full_type();
+      }
       param_types.push_back((*it)->coerce(errc));
+  }
     //definition_function* df = (definition_function*)((AST_Node_Definition*)func)->def;
     // TODO: Overload resolution
     // FIXME: Overload resolution!
@@ -1134,6 +1310,11 @@ namespace jdip {
   }
   
   full_type AST_Node_Ternary::coerce(const error_context &errc) const {
+    if (!exp || !left || !right) {
+      errc.report_error("Invalid ternary expression: missing operand");
+      return full_type();
+    }
+	  
     full_type t1 = left->coerce(errc), t2 = right->coerce(errc);
     // FIXME: introduce common type resolution here using whatever casts_to() is used in overload resolution
     if (t1 != t2)
@@ -1148,6 +1329,16 @@ namespace jdip {
   }
   
   full_type AST_Node_Unary::coerce(const error_context &errc) const {
+    if (!operand) {
+      errc.report_error("Invalid unary expression: missing operand");
+      return full_type();
+    }
+
+    if (content.empty()) {
+      errc.report_error("Invalid unary expression: missing operator");
+      return full_type();
+    }
+	  
     switch (content[0]) {
       case '+':
       case '-':
@@ -1163,6 +1354,11 @@ namespace jdip {
   
   full_type AST_Node_Array::coerce(const error_context &errc) const {
     if (elements.size()) {
+      if (!elements[0]) {
+        errc.report_error("Invalid array expression: null element");
+        return full_type();
+      }
+		
       full_type res = elements[0]->coerce(errc);
       res.refs.push_array(elements.size());
       return res;
@@ -1203,6 +1399,11 @@ namespace jdip {
   
   full_type AST_Node_TempInst::coerce(const error_context &errc) const
   {
+    if (!temp) {
+      errc.report_error("Invalid template instantiation: missing template");
+      return full_type();
+    }
+	  
     full_type tpd = temp->coerce(errc);
     
     if (tpd.def == arg_key::abstract)
@@ -1223,6 +1424,11 @@ namespace jdip {
     }
     
     for (size_t i = 0; i < params.size(); ++i) {
+      if (!params[i]) {
+        errc.report_error("Invalid template argument");
+        return full_type();
+      }
+		
       if (tplate->params[i]->flags & DEF_TYPENAME) {
         full_type t = params[i]->coerce(errc);
         if (!t.def)
@@ -1244,6 +1450,10 @@ namespace jdip {
   full_type AST_Node_TempKeyInst::coerce(const error_context &errc) const {
     if (key.is_abstract())
       return arg_key::abstract;
+    if (!temp) {
+      errc.report_error("Invalid template instantiation: null template");
+      return full_type();
+    }      
     return full_type(temp->instantiate(key, errc));
   }
   
