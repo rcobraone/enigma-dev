@@ -328,8 +328,21 @@ bool LoadTimeLine(
   while (it != end) {
     const fs::path file = it->path();
     if (file.extension() == ".edl") {
+      const fs::file_status status = fs::symlink_status(file, ec);
+
+      if (ec || !fs::is_regular_file(status)) {
+        errStream << "Error: invalid timeline file "
+                  << file;
+
+        if (ec)
+          errStream << ": " << ec.message();
+
+        errStream << std::endl;
+        return false;
+      }
+		
       const std::string stem = file.stem().string();
-      int step = 0
+      int step = 0;
       bool validName =
           stem.size() > delim.size() + 1 &&
           stem.compare(0, delim.size(), delim) == 0 &&
@@ -563,7 +576,6 @@ bool IsSafeEGMComponent(const std::string& name) {
 }
 
 inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm) {
- std::error_code ec;
 
 fs::directory_iterator it(fPath, ec);
 const fs::directory_iterator end;
