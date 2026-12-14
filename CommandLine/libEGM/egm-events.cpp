@@ -34,37 +34,44 @@ void LoadObjectEvents(const fs::path& fPath, google::protobuf::Message *m, const
     return;
   }
 
-
   std::error_code ec;
   if (!fs::is_directory(fPath, ec) || ec)
     return;
 
-    std::error_code ec;
-    fs::directory_iterator it(fPath, ec);
-    const fs::directory_iterator end;
+  fs::directory_iterator it(fPath, ec);
+  const fs::directory_iterator end;
 
     if (ec)
       return;
 
-    for (; it != end; it.increment(ec)) {
-      if (ec)
-        return;
+  while (it != end) {
+    const fs::directory_entry f = *it;
 
-      const auto& f = *it;
     if (f.path().extension() == ".edl") {
-      const std::string eventIdString = f.path().stem().string();
-      auto event = event_data->DecodeEventString(eventIdString);
+      const fs::file_status status = f.symlink_status(ec);
+      if (ec) {
+        return;
+      }
+      
+      if (fs::is_regular_file(status)) {
+        const std::string eventIdString = f.path().stem().string();
+        auto event = event_data->DecodeEventString(eventIdString);
 
-      buffers::resources::Object::EgmEvent event_proto;
-      event_proto.set_id(event.bare_id());
-      event_proto.set_code(FileToString(f));
-      for (const auto &arg : event.arguments)
-        event_proto.add_arguments(arg.name);
+        buffers::resources::Object::EgmEvent event_proto;
+        event_proto.set_id(event.bare_id());
+        event_proto.set_code(FileToString(f));
+        for (const auto &arg : event.arguments)
+          event_proto.add_arguments(arg.name);
 
-      const google::protobuf::Reflection *refl = m->GetReflection();
+        const google::protobuf::Reflection *refl = m->GetReflection();
+        google::protobuf::Message* msg = refl->AddMessage(m, field);
+        msg->CopyFrom(event_proto);
+      }
+    }
 
-      google::protobuf::Message* msg = refl->AddMessage(m, field);
-      msg->CopyFrom(event_proto);
+    it.increment(ec);
+    if (ec) {
+      return;
     }
   }
 }
@@ -76,7 +83,25 @@ bool WriteObjectEvents(const fs::path& fPath, const google::protobuf::RepeatedPt
 
   for (auto &e : events) {
     auto event = event_data->get_event(e.id(), {e.arguments().begin(), e.arguments().end()});
-    auto edlFile = fPath/(event.IdString() + ".edl");
+const std::string eventName = event.IdString();
+if (eventName.empty()) {
+  return false;
+}
+
+const fs::path eventPath(eventName);
+
+if (eventPath.empty() ||
+    eventPath.has_root_path() ||
+    eventPath.has_root_name() ||
+    eventPath.filename() != eventPath ||
+    eventName.find('/') != std::string::npos ||
+    eventName.find('\\') != std::string::npos ||
+    eventName == "." ||
+    eventName == "..") {
+  return false;
+}
+
+auto edlFile = fPath / (eventName + ".edl");
     std::ofstream fout{edlFile};
     if (!fout) {
       return false;
