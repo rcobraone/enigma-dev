@@ -17,9 +17,53 @@
 
 #include "egm-events.h"
 #include "strings_util.h"
+#include <algorithm>
+#include <cctype>
+
 
 namespace egm {
+	
+namespace {
 
+bool IsSafeEventName(const std::string& name) {
+  if (name.empty() || name == "." || name == "..")
+    return false;
+
+  if (name.back() == '.' || name.back() == ' ')
+    return false;
+
+  if (name.find_first_of("/\\:*?\"<>|") != std::string::npos)
+    return false;
+
+  for (const unsigned char ch : name) {
+    if (ch < 0x20 || ch == 0x7F)
+      return false;
+  }
+
+  // Windows reserved device names.
+  std::string base = name.substr(0, name.find('.'));
+  std::transform(base.begin(), base.end(), base.begin(),
+      [](unsigned char ch) {
+        return static_cast<char>(
+            ch >= 'a' && ch <= 'z' ? ch - ('a' - 'A') : ch);
+      });
+
+  if (base == "CON" || base == "PRN" ||
+      base == "AUX" || base == "NUL")
+    return false;
+
+  if (base.size() == 4 &&
+      (base.compare(0, 3, "COM") == 0 ||
+       base.compare(0, 3, "LPT") == 0) &&
+      base[3] >= '1' && base[3] <= '9')
+    return false;
+
+  return true;
+}
+
+} // namespace
+	
+	
 void LoadObjectEvents(const fs::path& fPath, google::protobuf::Message *m, const google::protobuf::FieldDescriptor *field, const EventData* event_data) {
 
   if (m == nullptr || field == nullptr || event_data == nullptr)
@@ -29,6 +73,8 @@ void LoadObjectEvents(const fs::path& fPath, google::protobuf::Message *m, const
 
   if (field->containing_type() != descriptor ||
       !field->is_repeated() ||
+      field->message_type() !=
+          buffers::resources::Object::EgmEvent::descriptor() ||      
       field->cpp_type() !=
           google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
     return;
@@ -80,25 +126,33 @@ bool WriteObjectEvents(const fs::path& fPath, const google::protobuf::RepeatedPt
   if (event_data == nullptr) {
     return false;
   }
+  
+  std::error_code ec;
+  if (!fs::is_directory(fPath, ec) || ec)
+    return false;
 
   for (auto &e : events) {
     auto event = event_data->get_event(e.id(), {e.arguments().begin(), e.arguments().end()});
 const std::string eventName = event.IdString();
-if (eventName.empty()) {
+if (!IsSafeEventName(eventName))
   return false;
-}
 
 const fs::path eventPath(eventName);
 
 if (eventPath.empty() ||
     eventPath.has_root_path() ||
     eventPath.has_root_name() ||
-    eventPath.filename() != eventPath ||
-    eventName.find('/') != std::string::npos ||
-    eventName.find('\\') != std::string::npos ||
-    eventName == "." ||
-    eventName == "..") {
+    eventName.back() == '.' ||
+    eventName.back() == ' ' ||   
+    eventName.find(':') != std::string::npos ||    
+    eventPath.filename() != eventPath) {		
   return false;
+}
+
+for (const unsigned char ch : eventName) {
+  if (ch < 0x20 || ch == 0x7F) {
+    return false;
+  }
 }
 
 auto edlFile = fPath / (eventName + ".edl");
