@@ -250,13 +250,12 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
             pcur.length() == 2? cutout_block(fcmd, pos, qued) : pcur.substr(2);
 
           // A redirection operator must have a filename.
+
           if (of.empty()) {
             std::cerr << "ENIGMA: Empty redirection filename\n";
-            for (int i = 1; i < argc; ++i)
-              free(argv[i]);
-            free(argv);
             return -1;
           }
+
            
           if (redirchr & 1)
             redirout = of;
@@ -280,10 +279,10 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
       ZeroMemory(&ProcessInformation, sizeof(ProcessInformation));
 
-      SECURITY_ATTRIBUTES inheritibility;
-          inheritibility.nLength = sizeof(inheritibility);
-          inheritibility.lpSecurityDescriptor = NULL;
-          inheritibility.bInheritHandle = TRUE;
+      SECURITY_ATTRIBUTES inheritibility{};
+      inheritibility.nLength = sizeof(inheritibility);
+      inheritibility.lpSecurityDescriptor = nullptr;
+      inheritibility.bInheritHandle = TRUE;
 
       // Output redirection
       HANDLE handleout = INVALID_HANDLE_VALUE, handleerr = INVALID_HANDLE_VALUE;
@@ -549,8 +548,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         const DWORD error = GetLastError();
         close_redirect_handles();
         cerr << "ENIGMA: Failed to create process `" << ename
-             << "`: error " << error
-             << ".\nCommand line: `" << parameters.c_str() << "`";
+             << "`: error " << error << ".\n";
         return -1;
       }
       return (int)result;
@@ -674,14 +672,14 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
     }
 #endif
 
-    void path_coerce(string &ename, const char* const* Cenviron)
+   bool path_coerce(string &ename, const char* const* Cenviron)
 {
     if (ename.empty())
-        return;
-
+        return false;
+        
     // A path containing a slash is not searched through PATH.
     if (ename.find('/') != string::npos)
-        return;
+        return true;
 
     const char* path_env = nullptr;
 
@@ -698,7 +696,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         path_env = getenv("PATH");
 
     if (!path_env)
-        return;
+        return false;
 
     const string path(path_env);
     size_t start = 0;
@@ -721,8 +719,9 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
                 S_ISREG(st.st_mode) &&
                 access(candidate.c_str(), X_OK) == 0) {
                 ename = candidate;
-                return;
+                return true;
             }
+            return false;
         }
 
         if (end == string::npos)
@@ -731,6 +730,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         start = end + 1;
 
     }
+    return false;
 }
 
     int e_exec(const char* fcmd, const char* *Cenviron)
@@ -747,16 +747,19 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       string ename = cutout_block(fcmd, pos, qued);
       if (ename == "")
         return 0;
-      path_coerce(ename, Cenviron);
 
-      string redirout, redirerr; int argc = 0, argcmax = 16;
-      char* *argv = (char**)malloc(sizeof(char*) * (argcmax+1));
-      if (!argv)
+      if (!path_coerce(ename, Cenviron)) {
+        std::cerr << "ENIGMA: Executable not found in PATH: "
+                  << ename << '\n';
         return -1;
+      }
+      string redirout, redirerr;
+      vector<string> arguments;
+      vector<char*> argv;
 
-      argv[0] = (char*)ename.c_str();
-      argc = 1;
-      argv[argc] = NULL;
+      try
+      {
+        arguments.push_back(ename);
 
       while (fcmd[pos])
       {
@@ -772,6 +775,17 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           string of = (pcur[0] == '>')?
             pcur.length() == 1? cutout_block(fcmd, pos, qued) : pcur.substr(1):
             pcur.length() == 2? cutout_block(fcmd, pos, qued) : pcur.substr(2);
+
+          if (of.empty())
+          {
+            std::cerr
+                << "ENIGMA: Empty redirection filename\n";
+            for (int i = 1; i < argc; ++i)
+              free(argv[i]);
+            free(argv);
+            return -1;
+          }
+           
           if (redirchr & 1)
             redirout = of;
           if (redirchr & 2)
@@ -779,46 +793,18 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         }
         else
         {
-          char *np = scopy(pcur);
-          if (!np)
-          {
-            for (int i = 1; i < argc; ++i)
-              free(argv[i]);
-            free(argv);
-            return -1;
-          }          
-          if (argc >= argcmax)
-          {
-            const size_t max_argcmax =
-                static_cast<size_t>(-1) / sizeof(char*) - 1;
-
-            if (argcmax > INT_MAX - 16 ||
-                static_cast<size_t>(argcmax) > max_argcmax - 16)
-            {
-			  free(np);
-				
-              for (int i = 1; i < argc; ++i)
-                free(argv[i]);
-                
-              free(argv);
-              return -1;
-            }
-			  
-            argcmax += 16;
-            char **new_argv = (char**)realloc(
-                argv, sizeof(char*) * (argcmax + 1));
-            if (!new_argv)
-            {
-              for (char **i = argv + 1; *i; ++i)
-                free(*i);
-              free(argv);
-              return -1;
-            }
-            argv = new_argv;
-          }
-          argv[argc++] = np;
-          argv[argc] = NULL;
+         arguments.push_back(pcur);
         }
+      }
+
+        argv.reserve(arguments.size() + 1);
+        for (string& argument : arguments)
+          argv.push_back(argument.data());
+        argv.push_back(nullptr);
+      }
+      catch (const std::bad_alloc&)
+      {
+        return -1;
       }
 
       // Cap our parameters
@@ -855,6 +841,14 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
         if (Cenviron) {
           for (const char** i = Cenviron; *i; ++i) {
+            const char* separator = strchr(*i, '=');
+            if (!separator || separator == *i) {
+              for (int j = 1; j < argc; ++j)
+                free(argv[j]);
+              free(argv);
+              return -1;
+            }
+			  
             if (!has_environment_name(*i))
               usenviron.push_back(const_cast<char*>(*i));
           }
@@ -878,19 +872,11 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         return -1;
       }
 
-      cout << "\n\n*********** EXECUTE \n";
-      for (char **i = argv; *i; i++)
-        cout << "  `" << *i << "`\n";
-      cout << ("\n\n");
-
       int result = -1;
       pid_t fk = fork();
 
       if (fk < 0)
       {
-        for (char** i = argv + 1; *i; ++i)
-          free(*i);
-        free(argv);
         return -1;
       }
       
@@ -907,9 +893,18 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         // Background process groups get SIGTTIN if
         // reading from the terminal.
         int infd = open("/dev/null", O_RDONLY);
-        if (infd == -1)
+        if (infd == -1) {
+          static const char message[] =
+              "ENIGMA: Cannot open /dev/null\n";
+          (void)write(STDERR_FILENO, message,
+                      sizeof(message) - 1);
           _exit(127);
+	  }
         if (dup2(infd, STDIN_FILENO) == -1) {
+          static const char message[] =
+              "ENIGMA: Cannot redirect stdin\n";
+          (void)write(STDERR_FILENO, message,
+                      sizeof(message) - 1);			
           close(infd);
           _exit(127);
         }
@@ -929,10 +924,18 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
               redirout.c_str(),
               O_WRONLY | O_CREAT | O_TRUNC,
               laxpermissions);
-          if (filedes == -1)
+          if (filedes == -1) {
+            static const char message[] =
+                "ENIGMA: Cannot open stdout redirection file\n";
+            (void)write(STDERR_FILENO, message,
+                        sizeof(message) - 1);
             _exit(127);
-
+          }
           if (dup2(filedes, STDOUT_FILENO) == -1) {
+            static const char message[] =
+                "ENIGMA: Cannot redirect stdout\n";
+            (void)write(STDERR_FILENO, message,
+                        sizeof(message) - 1);			  
             close(filedes);
             _exit(127);
           }
@@ -958,10 +961,18 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
               redirerr.c_str(),
               O_WRONLY | O_CREAT | O_TRUNC,
               laxpermissions);
-          if (filedes == -1)
+          if (filedes == -1) {
+            static const char message[] =
+                "ENIGMA: Cannot open stderr redirection file\n";
+            (void)write(STDERR_FILENO, message,
+                        sizeof(message) - 1);
             _exit(127);
-
+       }
           if (dup2(filedes, STDERR_FILENO) == -1) {
+            static const char message[] =
+                "ENIGMA: Cannot redirect stderr\n";
+            (void)write(STDERR_FILENO, message,
+                        sizeof(message) - 1);			  
             close(filedes);
             _exit(127);
           }
@@ -971,7 +982,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         }
 
         execve(ename.c_str(),
-               argv,
+               argv.data(),
                usenviron.data());
 
         const int exec_error = errno;
@@ -1050,10 +1061,6 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           const int wait_error = errno;
           std::cerr << "ENIGMA: waitpid() failed: "
                     << strerror(wait_error) << std::endl;
-
-          for (char** i = argv + 1; *i; ++i)
-            free(*i);
-          free(argv);
           return -1;
         }
       }
@@ -1062,9 +1069,6 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         int child_status = 0;
         WaitForAllChildrenToDie(-fk, &child_status);
       }
-      for (char** i = argv+1; *i; i++)
-        free(*i);
-      free(argv);
 
       if (WIFEXITED(result))
         return WEXITSTATUS(result);
