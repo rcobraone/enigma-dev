@@ -215,11 +215,26 @@ bool RepackLayers(buffers::resources::Room* room, bool tiles,
           << ":" << yaml.Mark().column;
           
   const std::string layerData = data.as<std::string>();
+  constexpr std::size_t maxLayerSize = 16U * 1024U * 1024U;
 
-  if (tiles)
-    svg_d::ParseTiles(layerData, room, details.str());
-  else
-    svg_d::ParseInstances(layerData, room, details.str());
+  if (layerData.size() > maxLayerSize) {
+    errStream << "Error: SVG-D layer exceeds maximum size of 16 MiB in "
+              << fPath << std::endl;
+    return false;
+  }
+
+  try {
+    if (tiles)
+      svg_d::ParseTiles(layerData, room, details.str());
+    else
+      svg_d::ParseInstances(layerData, room, details.str());
+  } catch (const std::exception& ex) {
+    errStream << "Error: failed to parse "
+              << (tiles ? "tile" : "instance")
+              << " layer in " << fPath
+              << ": " << ex.what() << std::endl;
+    return false;
+  }
 
   return true;
 
@@ -233,7 +248,22 @@ bool ReadTextFile(const fs::path& filePath, std::string& contents) {
   constexpr std::streamoff maxFileSize =
       256LL * 1024LL * 1024LL;
 
-  contents.clear();	
+  contents.clear();
+
+  // Reject symbolic links and non-regular files.
+  std::error_code statusError;
+  const fs::file_status status =
+      fs::symlink_status(filePath, statusError);
+
+  if (statusError || !fs::is_regular_file(status)) {
+    errStream << "Error: invalid text file: "
+              << filePath;
+    if (statusError)
+      errStream << ": " << statusError.message();
+    errStream << std::endl;
+    return false;
+  }
+  	
   std::ifstream input(filePath, std::ios::binary);
 
   if (!input) {
@@ -300,8 +330,12 @@ bool LoadShader(const fs::path& fPath,
   std::string vertexCode;
   std::string fragmentCode;
 
-  if (!ReadTextFile(vertexFile, vertexCode) ||
-      !ReadTextFile(fragmentFile, fragmentCode))
+  const bool vertexLoaded =
+      ReadTextFile(vertexFile, vertexCode);
+  const bool fragmentLoaded =
+      ReadTextFile(fragmentFile, fragmentCode);
+
+  if (!vertexLoaded || !fragmentLoaded)
     return false;
 
   shader.set_vertex_code(std::move(vertexCode));
@@ -330,7 +364,14 @@ bool LoadTimeLine(
     if (file.extension() == ".edl") {
       const fs::file_status status = fs::symlink_status(file, ec);
 
-      if (ec || !fs::is_regular_file(status)) {
+      if (ec) {
+        errStream << "Error: cannot inspect timeline file "
+                  << file << ": " << ec.message() << std::endl;
+        return false;
+      }
+
+      if (fs::is_symlink(status) ||
+          !fs::is_regular_file(status)) {
         errStream << "Error: invalid timeline file "
                   << file;
 
@@ -379,6 +420,22 @@ bool LoadTimeLine(
 
         if (!ReadTextFile(file, code))
           return false;
+          
+bool duplicateStep = false;
+
+for (int i = 0; i < timeline.moments_size(); ++i) {
+  if (timeline.moments(i).step() == step) {
+    duplicateStep = true;
+    break;
+  }
+}
+
+if (duplicateStep) {
+  errStream << "Error: duplicate timeline step "
+            << step << " in " << fPath
+            << std::endl;
+  return false;
+}
 
         auto* moment = timeline.add_moments();
         moment->set_step(step);
@@ -404,6 +461,14 @@ bool LoadTimeLine(
 bool EGMFileFormat::RecursivePackBuffer(google::protobuf::Message *m, int id,
                               YAML::Node& yaml, const fs::path& fPath,
                               int depth) const {
+								  
+  constexpr int maxYamlDepth = 64;
+
+  if (depth < 0 || depth >= maxYamlDepth) {
+    errStream << "Error: maximum YAML nesting depth exceeded in "
+              << fPath << std::endl;
+    return false;
+  }
 								  
   if (m == nullptr || !yaml.IsMap()) {
     errStream << "Error: invalid resource YAML structure in "
@@ -439,7 +504,8 @@ bool EGMFileFormat::RecursivePackBuffer(google::protobuf::Message *m, int id,
     if (ext == ".obj" && depth == 0) {
        // code is loaded from edl files
       if (key == "egm_events") {
-        LoadObjectEvents(fPath, m, field, _event_data);
+    if (!LoadObjectEvents(fPath, m, field, _event_data))
+        return false;
         continue;
       }
     }
@@ -577,29 +643,50 @@ bool IsSafeEGMComponent(const std::string& name) {
 
 inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm) {
 
-fs::directory_iterator it(fPath, ec);
-const fs::directory_iterator end;
+  if (rm == nullptr) {
+    errStream << "Error: cannot load instance EDL into null room: "
+              << fPath << std::endl;
+    return false;
+  }
 
-if (ec) {
-  errStream << "Error: unable to read room directory "
-            << fPath << ": " << ec.message() << std::endl;
-  return false;
-
-}
-
-while (it != end) {
-  // Copy the entry before advancing the iterator.
-  const fs::directory_entry f = *it;
-
-  // Keep the existing handling of .edl files here.
-  it.increment(ec);
+  std::error_code ec;
+  fs::directory_iterator it(fPath, ec);
+  const fs::directory_iterator end;
   if (ec) {
-    errStream << "Error: unable to continue reading room directory "
+
+    errStream << "Error: unable to read room directory "
               << fPath << ": " << ec.message() << std::endl;
     return false;
   }
 
+  // Use the actual Protobuf collection, not a local copy.
+  auto* instances = rm->mutable_instances();
+
+  while (it != end) {
+    const fs::directory_entry f = *it;
+    it.increment(ec);
+
+    if (ec) {
+      errStream << "Error: unable to continue reading room directory "
+                << fPath << ": " << ec.message() << std::endl;
+      return false;
+    }
+
     if (f.path().extension() == ".edl") {
+      // Do not follow symbolic links when importing project files.
+      std::error_code statusError;
+      const fs::file_status status =
+          fs::symlink_status(f.path(), statusError);
+
+      if (statusError || !fs::is_regular_file(status)) {
+        errStream << "Error: invalid room EDL file "
+                  << f.path();
+        if (statusError)
+          errStream << ": " << statusError.message();
+        errStream << std::endl;
+        return false;
+      }
+		
       const std::string edlFile = f.path().stem().string();
 
       if (edlFile == "roomcreate") {
@@ -611,25 +698,38 @@ while (it != end) {
         continue;
       }
 
-      const std::string delim = "[";
-      size_t pos = edlFile.find_first_of(delim);
-      if (pos == std::string::npos || edlFile.back() != ']') {
+      // Room instance files must use create[instance].edl.
+      constexpr char prefix[] = "create[";
+      constexpr std::size_t prefixLength = sizeof(prefix) - 1;
+
+      const bool validName =
+          edlFile.size() > prefixLength + 1 &&
+          edlFile.compare(0, prefixLength, prefix) == 0 &&
+          edlFile.back() == ']' &&
+          edlFile.find('[', prefixLength) == std::string::npos &&
+          edlFile.find(']', prefixLength) == edlFile.size() - 1;
+
+      if (!validName) {
         invalidEDLNaming(fPath, edlFile);
         continue;
       }
 
-      const std::string instName = edlFile.substr(pos+1, edlFile.length()-pos-2);
+      const std::string instName =
+          edlFile.substr(prefixLength,
+                         edlFile.size() - prefixLength - 1);
 
-      if (instName.empty()) continue;
+      if (instName.empty()) {
+        invalidEDLNaming(fPath, edlFile);
+        continue;
+      }
 
       // See if we have an instance with matching a name
-      auto instances = rm->instances();
-      auto instItr = std::find_if(instances.begin(), instances.end(),
+      auto instItr = std::find_if(instances->begin(), instances->end(),
         [&instName](const buffers::resources::Room_Instance inst) {
           return (inst.name() == instName);
         });
 
-      if (instItr != instances.end()) {
+      if (instItr != instances->end()) {
         std::string code;
         if (!egm_internal::ReadTextFile(f.path(), code))
           return false;
@@ -656,12 +756,12 @@ while (it != end) {
         continue;
       }
 
-      instItr = std::find_if(instances.begin(), instances.end(),
+       instItr = std::find_if(instances->begin(), instances->end(),
         [&id](const buffers::resources::Room_Instance inst) {
           return (inst.id() == id);
         });
 
-      if (instItr != instances.end()) {
+      if (instItr != instances->end()) {
         std::string code;
         if (!egm_internal::ReadTextFile(f.path(), code))
           return false;
@@ -695,6 +795,14 @@ bool EGMFileFormat::LoadResource(const fs::path& fPath, google::protobuf::Messag
 
   // Scripts and shaders are not folders so we exit here
   if (ext == ".edl") {
+	  
+buffers::resources::Script expected;
+if (m->GetDescriptor() != expected.GetDescriptor()) {
+  errStream << "Error: incompatible protobuf type for script: "
+            << fPath << std::endl;
+  return false;
+}
+	  
     buffers::resources::Script scr;
     if (!egm_internal::LoadScript(fPath, scr))
       return false;
@@ -704,6 +812,14 @@ bool EGMFileFormat::LoadResource(const fs::path& fPath, google::protobuf::Messag
   }
 
   if (ext == ".shdr") {
+	  
+buffers::resources::Shader expected;
+if (m->GetDescriptor() != expected.GetDescriptor()) {
+  errStream << "Error: incompatible protobuf type for shader: "
+            << fPath << std::endl;
+  return false;
+}
+	  
     buffers::resources::Shader shdr;
     if (!egm_internal::LoadShader(fPath, shdr))
       return false;
@@ -719,6 +835,14 @@ bool EGMFileFormat::LoadResource(const fs::path& fPath, google::protobuf::Messag
 
   // Timelines are folders but do not have a properties.yaml so we exit here
   if (ext == ".tln") {
+	  
+buffers::resources::Timeline expected;
+if (m->GetDescriptor() != expected.GetDescriptor()) {
+  errStream << "Error: incompatible protobuf type for timeline: "
+            << fPath << std::endl;
+  return false;
+}
+	  
     buffers::resources::Timeline tln;
     if (!egm_internal::LoadTimeLine(fPath, tln))
       return false;
@@ -728,9 +852,26 @@ bool EGMFileFormat::LoadResource(const fs::path& fPath, google::protobuf::Messag
   }
 
   const fs::path yamlFile = fPath.string() + "/properties.yaml";
+  // Reject symbolic links and non-regular YAML files.
+  std::error_code statusError;
+  const fs::file_status yamlStatus =
+      fs::symlink_status(yamlFile, statusError);
+
+  if (statusError || !fs::is_regular_file(yamlStatus)) {
+    errStream << "Error: invalid resource YAML file "
+              << yamlFile;
+    if (statusError)
+      errStream << ": " << statusError.message();
+    errStream << std::endl;
+    return false;
+  }
 
   try {
-    YAML::Node yaml = YAML::LoadFile(yamlFile.string());
+    std::string yamlContents;
+    if (!egm_internal::ReadTextFile(yamlFile, yamlContents))
+      return false;
+
+    YAML::Node yaml = YAML::Load(yamlContents);
 
     if (!RecursivePackBuffer(m, id, yaml, fPath, 0))
       return false;
@@ -745,6 +886,14 @@ bool EGMFileFormat::LoadResource(const fs::path& fPath, google::protobuf::Messag
   }
 
  if (ext == ".rm") {
+    buffers::resources::Room expected;
+
+    if (m->GetDescriptor() != expected.GetDescriptor()) {
+        errStream << "Error: incompatible protobuf type for room: "
+                  << fPath << std::endl;
+        return false;
+    }
+	 
   if (!LoadInstanceEDL(
           fPath,
           static_cast<buffers::resources::Room*>(m))) {
@@ -883,7 +1032,7 @@ bool EGMFileFormat::LoadTree(
                           factory->second.func(b), id))
           return false;
       } else {
-        buffer->mutable_unknown();
+        b->mutable_unknown();
         errStream << "Warning: Unsupported resource type: " << n["type"] << std::endl;
       }
     }
@@ -937,6 +1086,14 @@ bool EGMFileFormat::LoadDirectory(
 
   while (it != end) {
     const fs::directory_entry entry = *it;
+    const std::string entryName =
+        entry.path().filename().string();
+
+    if (!IsSafeEGMComponent(entryName)) {
+      errStream << "Error: unsupported resource path component: "
+                << entryName << std::endl;
+      return false;
+    }
 
     std::error_code statusError;
     const bool isSymlink = entry.is_symlink(statusError);
@@ -982,6 +1139,13 @@ bool EGMFileFormat::LoadDirectory(
       const auto factory = extFactoryMap.find(ext);
 
       if (factory != extFactoryMap.end()) {
+        int& nextID = maxID.at(factory->second.type);
+        if (nextID == std::numeric_limits<int>::max()) {
+          errStream << "Error: resource ID limit reached in "
+                    << fPath << std::endl;
+          return false;
+        }
+		  
         buffers::TreeNode* child =
             n->mutable_folder()->add_children();
 
@@ -990,7 +1154,7 @@ bool EGMFileFormat::LoadDirectory(
         if (!LoadResource(
                 path,
                 factory->second.func(child),
-                maxID.at(factory->second.type)++)) {
+                nextID++)) {
           return false;
         }
       } else {
@@ -1008,6 +1172,13 @@ bool EGMFileFormat::LoadDirectory(
     }
 
     if (ext == ".edl") {
+      int& nextID = maxID.at(Type::kScript);
+      if (nextID == std::numeric_limits<int>::max()) {
+        errStream << "Error: script ID limit reached in "
+                  << fPath << std::endl;
+        return false;
+      }
+		
       buffers::TreeNode* child =
           n->mutable_folder()->add_children();
 
@@ -1016,11 +1187,18 @@ bool EGMFileFormat::LoadDirectory(
       if (!LoadResource(
               path,
               extFactoryMap.at(".edl").func(child),
-              maxID.at(Type::kScript)++)) {
+              nextID++)) {
         return false;
       }
 
     } else if (ext == ".vert") {
+      int& nextID = maxID.at(Type::kShader);
+      if (nextID == std::numeric_limits<int>::max()) {
+        errStream << "Error: shader ID limit reached in "
+                  << fPath << std::endl;
+        return false;
+      }
+		
       const fs::path shaderPath =
           path.parent_path() / (path.stem().string() + ".shdr");
 
@@ -1032,7 +1210,7 @@ bool EGMFileFormat::LoadDirectory(
       if (!LoadResource(
               shaderPath,
               extFactoryMap.at(".shdr").func(child),
-              maxID.at(Type::kShader)++)) {
+              nextID++)) {
         return false;
       }
     }
@@ -1165,7 +1343,8 @@ bool RecursiveResourceSanityCheck(
 
       if (!previousName.empty()) {
         errStream << "Warning: duplicate ID between "
-                  << previousName << " and " << c->name()
+                  << type << " \"" << previousName
+                  << "\" and \"" << c->name() << "\""
                   << "; assigned new ID: " << id << std::endl;
       } else {
         errStream << "Warning: missing or invalid ID for "
@@ -1194,10 +1373,26 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
     errStream << "Error: null game buffer" << std::endl;
     return false;
   }
+  
+  std::error_code fileError;
+  const fs::file_status fileStatus =
+      fs::symlink_status(yamlFile, fileError);
+
+  if (fileError || !fs::is_regular_file(fileStatus)) {
+    errStream << "Error: invalid project YAML file "
+              << yamlFile;
+    if (fileError)
+      errStream << ": " << fileError.message();
+    errStream << std::endl;
+    return false;
+  }
 	
   YAML::Node project;
   try {
-    project = YAML::LoadFile(yamlFile.u8string());
+    std::string projectContents;
+    if (!egm_internal::ReadTextFile(yamlFile, projectContents))
+      return false;
+    project = YAML::Load(projectContents);
   } catch (const YAML::Exception& ex) {
     errStream << "Error: failed to parse project file "
               << yamlFile << ": " << ex.what() << std::endl;
@@ -1231,8 +1426,10 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
 	  
     const fs::path treeFile = egm_root / "tree.yaml";
     try {
-      YAML::Node tree = YAML::LoadFile(treeFile.u8string());
-
+      std::string treeContents;
+      if (!egm_internal::ReadTextFile(treeFile, treeContents))
+        return false;
+      YAML::Node tree = YAML::Load(treeContents);
       if (!tree.IsMap() || !tree["contents"] ||
           !tree["contents"].IsSequence()) {
         errStream << "Error: invalid resource tree structure in "
