@@ -26,6 +26,7 @@
 #include <google/protobuf/util/message_differencer.h>
 #include <iostream>
 #include <fstream>
+#include <set>
 
 namespace proto = google::protobuf;
 using Type = buffers::TreeNode::TypeCase;
@@ -93,7 +94,8 @@ bool IsSafeResourceName(const std::string &name) {
   }
 
   if (stem == "CON" || stem == "PRN" ||
-      stem == "AUX" || stem == "NUL")
+      stem == "AUX" || stem == "NUL" ||
+      stem == "CONIN$" || stem == "CONOUT$")
     return false;
 
   if (stem.size() == 4) {
@@ -178,8 +180,9 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir,
 
 bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m) {
 
-  if (room == nullptr) {
-    errStream << "Cannot write null room."
+  if (m == nullptr) {
+    errStream << "Cannot write null protobuf message."
+               << std::endl;
               << std::endl;
     return false;
   }
@@ -198,17 +201,19 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m)
     errStream << "Failed to generate YAML for " << dir << std::endl;
     return false;
   }  
-  if (std::ofstream out{(dir/"properties.yaml").string()}) {
-    out << yaml.c_str();
-    out.flush();
-    if (!out) {
-      errStream << "Failed to write properties file "
-                << dir/"properties.yaml" << std::endl;
-      return false;
-    }
-  } else {
+
+  std::ofstream out{(dir/"properties.yaml").string()};
+  if (!out) {
     errStream << "Failed to open resource properties file "
               << dir/"properties.yaml" << " for write!" << std::endl;
+    return false;
+  }
+
+  out << yaml.c_str();
+  out.flush();
+  if (!out) {
+    errStream << "Failed to write properties file "
+              << dir/"properties.yaml" << std::endl;
     return false;
   }
 
@@ -218,6 +223,7 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m)
               << dir/"properties.yaml" << std::endl;
     return false;
   }
+  
   return true;
 }
 
@@ -255,7 +261,7 @@ bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
   std::ofstream vout{vertexFile};
   if (!vout) {
     errStream << "Failed to open vertex shader "
-              << vertexFile << std::endl;
+              << vertexFile << " for writing." << std::endl;
     return false;
   }
   
@@ -267,12 +273,16 @@ bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
     return false;
   }
   vout.close();
-  if (vout.fail()) return false;
+  if (vout.fail()) {
+    errStream << "Failed to close vertex shader "
+              << vertexFile << std::endl;
+    return false;
+  }
 
   std::ofstream fout{fragmentFile};
   if (!fout) {
     errStream << "Failed to open fragment shader "
-              << fragmentFile << std::endl;
+              << fragmentFile << " for writing." << std::endl;
     return false;
   }
 
@@ -284,7 +294,11 @@ bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
     return false;
   }
   fout.close();
-  if (fout.fail()) return false;
+  if (fout.fail()) {
+    errStream << "Failed to close fragment shader "
+              << fragmentFile << std::endl;
+    return false;
+  }
   return true;
 }
 
@@ -314,6 +328,13 @@ bool WriteRoomSnowflakes(const fs::path &egm_root, const fs::path &dir,
 
 bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
                buffers::resources::Room *room) {
+
+  if (room == nullptr) {
+    errStream << "Cannot write null room."
+              << std::endl;
+    return false;
+  }
+				   
   if (!CreateDirectory(dir))
     return false;
 
@@ -371,6 +392,9 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
     return false;
   }
 
+
+  std::set<std::string> instanceFiles;
+
   for (auto &inst : room->instances()) {
   if (!inst.creation_code().empty()) {
     string name = inst.name();
@@ -381,29 +405,37 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
         return false;
       }
 
-      const fs::path edlFile =
-          dir / ("create[" + name + "].edl");
+      const std::string filename = "create[" + name + "].edl";
 
+      if (!instanceFiles.insert(filename).second) {
+        errStream << "Duplicate instance creation filename: "
+                  << filename << std::endl;
+        return false;
+      }
+
+      const fs::path edlFile = dir / filename;
       std::ofstream fout{edlFile};
-    if (!fout) {
-      errStream << "Failed to open instance creation code: "
-                << edlFile << std::endl;
-      return false;
-    }
-      fout << inst.creation_code();
-    fout.flush();
-    if (!fout) {
-      errStream << "Failed to write instance creation code: "
-                << edlFile << std::endl;
-      return false;
-    }
 
-    fout.close();
-    if (fout.fail()) {
-      errStream << "Failed to close instance creation code: "
-                << edlFile << std::endl;
-      return false;
-    }
+      if (!fout) {
+        errStream << "Failed to open instance creation code: "
+                  << edlFile << std::endl;
+        return false;
+      }
+
+      fout << inst.creation_code();
+      fout.flush();
+      if (!fout) {
+        errStream << "Failed to write instance creation code: "
+                  << edlFile << std::endl;
+        return false;
+      }
+
+      fout.close();
+      if (fout.fail()) {
+        errStream << "Failed to close instance creation code: "
+                  << edlFile << std::endl;
+        return false;
+      }
     }
   }
 
@@ -440,17 +472,25 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
     return false;
   }
  
-  if (std::ofstream out{(dir/"properties.yaml").string()}) {
-    out << yaml.c_str();
-    out.flush();
-    if (!out) {
-      errStream << "Failed to write room properties file "
-                << dir/"properties.yaml" << std::endl;
-      return false;
-    }
-  } else {
+  std::ofstream out{(dir/"properties.yaml").string()};
+  if (!out) {
     errStream << "Failed to open resource properties file "
               << dir/"properties.yaml" << " for write!" << std::endl;
+    return false;
+  }
+
+  out << yaml.c_str();
+  out.flush();
+  if (!out) {
+    errStream << "Failed to write room properties file "
+              << dir/"properties.yaml" << std::endl;
+    return false;
+  }
+
+  out.close();
+  if (out.fail()) {
+    errStream << "Failed to close room properties file "
+              << dir/"properties.yaml" << std::endl;
     return false;
   }
 
@@ -563,11 +603,18 @@ bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
     case Type::kSprite:     checkedPath += ".spr"; break;
     case Type::kTimeline:   checkedPath += ".tln"; break;
     case Type::kShader:
-      if (!IsInside(fs::path(newDir.string() + ".vert"), egm_root) ||
-          !IsInside(fs::path(newDir.string() + ".frag"), egm_root)) {
+  {
+    fs::path vertexPath = newDir;
+    fs::path fragmentPath = newDir;
+    vertexPath += ".vert";
+    fragmentPath += ".frag";
+
+    if (!IsInside(vertexPath, egm_root) ||
+        !IsInside(fragmentPath, egm_root)) {
         errStream << "Unsafe shader output path: "
                   << newDir << std::endl;
         return false;
+	}
       }
       break;
     default:
@@ -743,9 +790,7 @@ bool EGMFileFormat::WriteNode(buffers::TreeNode* folder, string dir,
         if (!CreateDirectory(childDir))
           return false;
 
-        string newDir = childDir.string() + "/";
-
-        if (!WriteNode(child, newDir, egm_root, tree))
+        if (!WriteNode(child, childDir.string(), egm_root, tree))
           return false;
       }
       else {
@@ -903,6 +948,18 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
 bool EGMFileFormat::DumpResource(TreeNode* res, const fs::path& fName) const {
   if (res == nullptr) {
     errStream << "Cannot dump a null resource." << std::endl;
+    return false;
+  }
+  
+  if (fName.empty()) {
+    errStream << "Cannot dump resource: empty destination path."
+              << std::endl;
+    return false;
+  }
+
+  if (!CreateDirectory(fName)) {
+    errStream << "Cannot create resource dump directory: "
+              << fName << std::endl;
     return false;
   }
 
