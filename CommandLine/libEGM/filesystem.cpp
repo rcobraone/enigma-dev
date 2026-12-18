@@ -9,29 +9,45 @@
 #include <ctime>
 
 bool IsInside(const fs::path& file, const fs::path& root) {
+  if (file.empty() || root.empty()) {
+    return false;
+  }
+
+  if (!file.is_absolute() || !root.is_absolute()) {
+    return false;
+  }
+
   std::error_code ec;
-  if (!file.is_absolute() || !root.is_absolute())
+  
+  if (ec) {
+     return false;
+  }  
+
   const fs::path canonicalRoot =
       fs::weakly_canonical(root, ec);
-  if (ec)
 
+  if (ec) {
     return false;
+  }
+
   const fs::path canonicalFile =
       fs::weakly_canonical(file, ec);
-  if (ec)
+
+  if (ec) {
     return false;
+  }
 
   auto rootIt = canonicalRoot.begin();
   auto fileIt = canonicalFile.begin();
 
   for (; rootIt != canonicalRoot.end(); ++rootIt, ++fileIt) {
-   if (fileIt == canonicalFile.end() || *rootIt != *fileIt)
+    if (fileIt == canonicalFile.end() || *rootIt != *fileIt) {
       return false;
+    }
   }
 
   return true;
 }
-
 
 bool StartsWith(const string &str, const string &prefix) {
   if (prefix.length() > str.length()) return false;
