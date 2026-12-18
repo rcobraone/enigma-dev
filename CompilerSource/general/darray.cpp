@@ -15,3 +15,4 @@ void post_access_watch(unsigned i, unsigned sz, unsigned all)
         << "This is not necessarily fatal, but may cause "
            "undefined behavior.\n";
   }
+}
