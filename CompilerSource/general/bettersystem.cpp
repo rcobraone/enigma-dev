@@ -121,30 +121,7 @@ inline string cutout_block(const char* source, pt& pos, bool& qed)
 
   return ret;
 }
-static bool has_balanced_quotes(const char* source)
-{
-  if (!source)
-    return false;
 
-  char quote = '\0';
-
-  for (size_t i = 0; source[i]; ++i)
-  {
-    if (quote != '\0')
-    {
-      if (source[i] == '\\' && source[i + 1])
-        ++i;
-      else if (source[i] == quote)
-        quote = '\0';
-    }
-    else if (source[i] == '"' || source[i] == '\'')
-    {
-      quote = source[i];
-    }
-  }
-
-  return quote == '\0';
-}
 
 void myReplace(std::string& str, const std::string& oldStr, const std::string& newStr)
 {
@@ -264,7 +241,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         }
         else
         {
-          parameters += " " + pcur;
+         parameters += " " + pcur;
         }
       }
     myReplace(redirout, "\"", "");
@@ -556,8 +533,24 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
     int e_execp(const char* cmd, string path)
     {
-      for (size_t pos = path.find(":"); pos != string::npos; pos = path.find(":", pos + 1))
-        path.replace(pos, 1, ";");
+      for (size_t pos = 0; pos < path.size(); ++pos)
+      {
+        if (path[pos] != ':')
+          continue;
+
+        const bool drive_letter =
+            pos > 0 &&
+            ((path[pos - 1] >= 'A' && path[pos - 1] <= 'Z') ||
+             (path[pos - 1] >= 'a' && path[pos - 1] <= 'z')) &&
+            pos + 1 < path.size() &&
+            (path[pos + 1] == '\\' || path[pos + 1] == '/') &&
+            (pos == 1 || path[pos - 2] == ';' ||
+             path[pos - 2] == ':');
+
+        if (!drive_letter)
+          path[pos] = ';';
+      }
+
       path.insert(0, "PATH=");
       path += ";";
       const char* system_path = getenv("PATH");
@@ -657,10 +650,11 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       }
     }
 #elif CURRENT_PLATFORM_ID == OS_LINUX
-    void WaitForAllChildrenToDie(pid_t pid, int *status) {
+    void WaitForAllChildrenToDie(pid_t pid, int *) {
       int child_status = 0;
+      int* wait_status = status ? status : &child_status;      
       while (true) {
-        const pid_t result = waitpid(pid, &child_status, __WALL);
+        const pid_t result = waitpid(pid, wait_status, __WALL);
         if (result > 0)
           continue;
         if (result == -1 && errno == EINTR)
@@ -721,7 +715,6 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
                 ename = candidate;
                 return true;
             }
-            return false;
         }
 
         if (end == string::npos)
@@ -737,6 +730,11 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
     {
       if (fcmd == nullptr)
         return -1;
+      if (!has_balanced_quotes(fcmd))
+      {
+        std::cerr << "ENIGMA: Unbalanced quotes in command\n";
+        return -1;
+      }
 		
       while (is_useless(*fcmd))
         fcmd++;
@@ -780,9 +778,6 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           {
             std::cerr
                 << "ENIGMA: Empty redirection filename\n";
-            for (int i = 1; i < argc; ++i)
-              free(argv[i]);
-            free(argv);
             return -1;
           }
            
@@ -801,14 +796,13 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         for (string& argument : arguments)
           argv.push_back(argument.data());
         argv.push_back(nullptr);
+      // argv is already null-terminated.
       }
       catch (const std::bad_alloc&)
       {
         return -1;
       }
 
-      // Cap our parameters
-      argv[argc] = NULL;
       // Prepare the environment before fork().
       // The child should not allocate memory before execve().
       vector<char*> usenviron;
@@ -843,7 +837,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           for (const char** i = Cenviron; *i; ++i) {
             const char* separator = strchr(*i, '=');
             if (!separator || separator == *i) {
-              for (int j = 1; j < argc; ++j)
+              for (int j = 1; j < argv; ++j)
                 free(argv[j]);
               free(argv);
               return -1;
@@ -866,9 +860,6 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       }
       catch (const std::bad_alloc&)
       {
-        for (int i = 1; i < argc; ++i)
-          free(argv[i]);
-        free(argv);
         return -1;
       }
 
@@ -877,6 +868,9 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
       if (fk < 0)
       {
+        const int fork_error = errno;
+        std::cerr << "ENIGMA: fork() failed: "
+                  << strerror(fork_error) << std::endl;		  
         return -1;
       }
       
@@ -922,7 +916,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         else {
           const int filedes = open(
               redirout.c_str(),
-              O_WRONLY | O_CREAT | O_TRUNC,
+              O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
               laxpermissions);
           if (filedes == -1) {
             static const char message[] =
@@ -959,7 +953,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         else if (redirerr != redirout) {
           const int filedes = open(
               redirerr.c_str(),
-              O_WRONLY | O_CREAT | O_TRUNC,
+              O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
               laxpermissions);
           if (filedes == -1) {
             static const char message[] =
@@ -1058,6 +1052,12 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         } else if (wait_result == -1) {
           if (errno == EINTR)
             continue;
+
+          if (errno == ECHILD) {
+            std::cerr << "ENIGMA: Child process is no longer waitable\n";
+            return -1;
+          }
+            
           const int wait_error = errno;
           std::cerr << "ENIGMA: waitpid() failed: "
                     << strerror(wait_error) << std::endl;
