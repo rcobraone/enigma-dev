@@ -18,10 +18,6 @@ bool IsInside(const fs::path& file, const fs::path& root) {
   }
 
   std::error_code ec;
-  
-  if (ec) {
-     return false;
-  }  
 
   const fs::path canonicalRoot =
       fs::weakly_canonical(root, ec);
@@ -106,6 +102,20 @@ fs::path InternalizeFile(const fs::path &file,
               << "\": " << ec.message() << std::endl;
     return "";
   }
+  
+  if (!fs::is_regular_file(demistified, ec) || ec) {
+
+    std::cerr << "Invalid source file \""
+              << file << "\"";
+
+    if (ec) {
+      std::cerr << ": " << ec.message();
+    }
+
+    std::cerr << std::endl;
+    return "";
+
+  }
 
   const fs::path canonical_root = fs::canonical(egm_root, ec);
   if (ec) {
@@ -173,18 +183,43 @@ fs::path TempFileName(const string &pattern) {
 }
 
 void DeleteFile(const fs::path &fName) {
+
+  if (fName.empty()) {
+    std::cerr << "Refusing to remove file: empty path."
+              << std::endl;
+    return;
+  }
+	
   std::error_code ec;
 
-  fs::remove(fName, ec);
+  const bool removed = fs::remove(fName, ec);
 
   if (ec) {
     std::cerr << "Failed to remove file \""
               << fName << "\": "
               << ec.message() << std::endl;
   }
+  if (!removed) {
+    std::cerr << "File does not exist or was not removed: "
+              << fName << std::endl;
+  }
+  
 }
 
 void DeleteFolder(const fs::path &fName) {
+	
+  if (fName.empty()) {
+    std::cerr << "Refusing to remove folder: empty path."
+              << std::endl;
+    return;
+  }
+
+  if (fName == fName.root_path()) {
+    std::cerr << "Refusing to remove filesystem root: "
+              << fName << std::endl;
+    return;
+  }
+	
   std::error_code ec;
   fs::remove_all(fName, ec);
 
