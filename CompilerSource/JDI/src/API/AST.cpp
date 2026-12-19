@@ -71,6 +71,8 @@ static inline string unescape(volatile const char* str, size_t len) {
         res.append(1, '\\'); 
         break; 
       } 
+      unsigned int accum = 0;
+      unsigned int digits = 0;     
       switch (str[++i]) {
         case '\\': res.append(1, '\\'); break;
         case '\"': res.append(1, '\"'); break;
@@ -79,14 +81,13 @@ static inline string unescape(volatile const char* str, size_t len) {
         case 'n':  res.append(1, '\n'); break;
         case 't':  res.append(1, '\t'); break;
         
-        unsigned int accum;
         case '0': case '1':
         case '2': case '3': case '4': case '5': case '6': case '7':
-          for (accum = 0, unsigned int digits = 0;
+          for (accum = 0, digits = 0;
                i < end &&
                str[i] >= '0' &&
                str[i] <= '7' &&
-               adigits < 3;
+                digits < 3;
                ++i) {
             accum <<= 3;
             accum += str[i] - '0';
@@ -104,17 +105,18 @@ static inline string unescape(volatile const char* str, size_t len) {
           break;
         default:   res.append(1, '\\');  --i; break;
       } 
+  }
     else 
       res.append(1, str[i]);
- }
+      }
   return res;
-  }
+ }
 
-inline long parselong(string s) {
+inline long parselong(const string& s) {
   unsigned long res = 0;
   for (size_t i = 0; i < s.length(); ++i)
- res = (res << 8) |
-       static_cast<unsigned char>(s[i]);
+    res = (res << 8) |
+          static_cast<unsigned char>(s[i]);
   return static_cast<long>(res);
 }
 
@@ -245,8 +247,10 @@ namespace jdip
           AST_Node_Cast *nr = new AST_Node_Cast(cast_operand);
           nr->cast_type.swap(ad->dec_type); nr->content = nr->cast_type.toString();
           delete myroot; myroot = nr;
-        }
-        else if (myroot->type == AT_DEFINITION && (((AST_Node_Definition*)myroot)->def->flags & DEF_TYPENAME)) {
+          }
+         else if (myroot->type == AT_DEFINITION &&
+                  ((AST_Node_Definition*)myroot)->def &&
+                  (((AST_Node_Definition*)myroot)->def->flags & DEF_TYPENAME)) {
           AST_Node_Definition *ad = (AST_Node_Definition*)myroot;
           token = get_next_token(); read_next = true;
           AST_Node* cast_operand =
@@ -266,6 +270,8 @@ namespace jdip
       case TT_LEFTBRACKET:
       case TT_LEFTBRACE: {	  
         AST_Node_Array* array = new AST_Node_Array();
+        const auto closing_token =
+            token.type == TT_LEFTBRACKET ? TT_RIGHTBRACKET : TT_RIGHTBRACE;       
         const auto other_closing_token = 
             token.type == TT_LEFTBRACKET ? TT_RIGHTBRACE : TT_RIGHTBRACKET;         
         token = get_next_token();
@@ -591,7 +597,6 @@ namespace jdip
             left_node = ti;
             break;
           }
-         }
         }
           // Continue to next case
           
@@ -919,31 +924,84 @@ static bool parse_integer_literal(
         return value();
       }
       
-      if (is_letter(content[content.length() - 1])) {
-        bool is_float = false;
-        string number = content;
-        // This block will fail if the number is all letters--but we know it isn't.
-        for (size_t i = number.length(); i > 0 && is_letter(number[i - 1]); --i) {
-          char suffix = number[i - 1];
-          if (suffix == 'f' or suffix == 'd' or suffix == 'F' or suffix == 'D')
-            is_float = true;
-          number[i - 1] = '\0';;
-        }
-        if (!is_float)
-          for (size_t i = 0; i < content.length(); i++)
-            if (content[i] == '.' or  content[i] == 'E' or content[i] == 'e')
-              is_float = true;
-        if (is_float)
-          return value(atof(number.c_str()));
-        return value(atol(number.c_str()));
+      string number = content;
+      size_t suffix_pos = number.size();
+
+      while (suffix_pos > 0) {
+        const char ch = number[suffix_pos - 1];
+        if (ch != 'f' && ch != 'F' &&
+            ch != 'd' && ch != 'D' &&
+            ch != 'l' && ch != 'L' &&
+            ch != 'u' && ch != 'U')
+          break;
+        --suffix_pos;
       }
-      if (content.find('.', 0) != string::npos)
-        return value(atof(content.c_str()));
-      return value(atol(content.c_str()));
+
+      const string suffix = number.substr(suffix_pos);
+      number.resize(suffix_pos);
+
+      if (number.empty()) {
+        errc.report_error("Invalid numeric literal");
+        return value();
+      }
+
+      const bool is_float =
+          number.find('.') != string::npos ||
+          number.find('e') != string::npos ||
+          number.find('E') != string::npos ||
+          suffix.find_first_of("fFdD") != string::npos;
+
+      if (is_float) {
+        if (suffix.size() > 1 ||
+            suffix.find_first_not_of("fFdDlL") != string::npos) {
+          errc.report_error("Invalid floating-point literal suffix");
+          return value();
+        }
+
+        errno = 0;
+        char* end = NULL;
+        const double parsed = strtod(number.c_str(), &end);
+
+        if (errno == ERANGE ||
+            end == number.c_str() ||
+            *end != '\0') {
+          errc.report_error("Invalid or out-of-range floating-point literal");
+          return value();
+        }
+
+        return value(parsed);
+      }
+
+      unsigned int unsigned_suffix_count = 0;
+      unsigned int long_suffix_count = 0;
+
+      for (char ch : suffix) {
+        if (ch == 'u' || ch == 'U')
+          ++unsigned_suffix_count;
+        else if (ch == 'l' || ch == 'L')
+          ++long_suffix_count;
+        else {
+          errc.report_error("Invalid integer literal suffix");
+          return value();
+        }
+      }
+
+      if (unsigned_suffix_count > 1 || long_suffix_count > 2) {
+        errc.report_error("Invalid integer literal suffix");
+        return value();
+      }
+
+      long parsed = 0;
+      if (!parse_integer_literal(number, 10, parsed)) {
+        errc.report_error("Invalid or out-of-range decimal integer literal");
+        return value();
+      }
+
+      return value(parsed);
     }
     if (type == AT_OCTLITERAL) {
       if (content.length() == 1)
-        goto dec_literal; // A single octal digit is no different from a decimal digit
+        return value(static_cast<long>(content[0] - '0'));
       long parsed = 0;
       if (!parse_integer_literal(content, 8, parsed)) {
         errc.report_error("Invalid or out-of-range octal integer literal");
@@ -1162,8 +1220,9 @@ static bool parse_integer_literal(
     {
       AST_Node_Array* la = (AST_Node_Array*)left;
       if (ivl >= la->elements.size()) {
-        errc.report_error("Out of bounds read: accessing element " + value(long(ivl)).toString()
-                        + " of array of size " + value(long(la->elements.size())).toString());
+        errc.report_error("Out of bounds read: accessing element " +
+                          std::to_string(ivl) + " of array of size " +
+                          std::to_string(la->elements.size()));
         return value();
       }
       AST_Node* element = la->elements[ivl];
@@ -1183,8 +1242,6 @@ static bool parse_integer_literal(
         return value();
 	}
       string str = (string)av;
-      if (ivl > str.length())
-        return value();
       if (ivl >= str.length())
         return value(0L);
       return value(long(str[ivl]));
@@ -1212,23 +1269,40 @@ namespace jdi {
 }
 
 namespace jdip {
-  full_type AST_Node::coerce(const error_context &) const {
+full_type AST_Node::coerce(const error_context &) const {
     full_type res;
     res.def = builtin_type__int;
     res.flags = 0;
-    for (size_t i = content.length(); i > 0 && is_letter(content[i - 1]); --i)
-      if (content[i - 1] == 'l' or content[i - 1] == 'L') res.flags |= builtin_flag__long;
-      else if (content[i - 1] == 'u' or content[i - 1] == 'U') res.flags |= builtin_flag__unsigned;
-    if (type == AT_DECLITERAL)
-      for (size_t i = 0; i < content.length(); ++i)
-        if (content[i] == '.' or content[i] == 'e' or content[i] == 'E') {
-          res.def = builtin_type__double;
-          while (++i < content.length()) if (content[i] == 'f' or content[i] == 'F')
-            res.def = builtin_type__float;
-          break;
+
+    if (type != AT_DECLITERAL)
+        return res;
+
+    const size_t length = content.length();
+
+    // Integer suffixes.
+    for (size_t i = length; i > 0 && is_letter(content[i - 1]); --i) {
+        const char suffix = content[i - 1];
+
+        if (suffix == 'l' || suffix == 'L')
+            res.flags |= builtin_flag__long;
+        else if (suffix == 'u' || suffix == 'U')
+            res.flags |= builtin_flag__unsigned;
+    }
+
+    // Floating-point notation.
+    if (content.find_first_of(".eE") != string::npos) {
+        res.def = builtin_type__double;
+
+        for (size_t i = length; i > 0 && is_letter(content[i - 1]); --i) {
+            if (content[i - 1] == 'f' || content[i - 1] == 'F') {
+                res.def = builtin_type__float;
+                break;
+            }
         }
+    }
     return res;
-  }
+
+}
   
   full_type AST_Node_Binary::coerce(const error_context &errc) const {
     //TODO: Implement using operator() functions.
@@ -1333,8 +1407,10 @@ namespace jdip {
 	  
     full_type t1 = left->coerce(errc), t2 = right->coerce(errc);
     // FIXME: introduce common type resolution here using whatever casts_to() is used in overload resolution
-    if (t1 != t2)
+    if (t1 != t2) {
       errc.report_error("ERROR: Operands to ternary operator differ in type.");
+      return full_type();
+    }      
     return t1;
   }
   
@@ -1378,7 +1454,7 @@ namespace jdip {
       case '!': return builtin_type__bool;
       default:
         errc.report_error("ERROR: Unknown coercion pattern for unary operator `" + content + "'");
-        return operand->coerce(errc);
+         return full_type();
     }
   }
   
@@ -1444,6 +1520,12 @@ namespace jdip {
       }
       res = index->coerce(errc);
     }
+
+    if (!res.refs.size()) {
+      errc.report_error("Cannot determine element type for subscript expression");
+      return full_type();
+    }
+   
     res.refs.pop(); // Dereference that bitch
     return res;
   }
@@ -1480,7 +1562,13 @@ namespace jdip {
         return full_type();
       }
 		
-      if (tplate->params[i]->flags & DEF_TYPENAME) {
+      definition* template_param = tplate->params[i];
+      if (!template_param) {
+        errc.report_error("Invalid template definition: null parameter");
+        return full_type();
+      }
+
+      if (template_param->flags & DEF_TYPENAME) {
         full_type t = params[i]->coerce(errc);
         if (!t.def)
           return full_type();
@@ -1553,9 +1641,14 @@ namespace jdip {
   AST_Node_delete::AST_Node_delete(AST_Node* param, bool arr): AST_Node_Unary(param, arr? "delete" : "delete[]", AT_DELETE), array(arr) {}
   AST_Node_Subscript::AST_Node_Subscript(AST_Node* l, AST_Node *ind): AST_Node(AT_SUBSCRIPT), left(l), index(ind) {}
   AST_Node_Subscript::AST_Node_Subscript(): AST_Node(AT_SUBSCRIPT), left(NULL), index(NULL) {}
-  AST_Node_TempInst::AST_Node_TempInst(definition_template* d): AST_Node(d->name, AT_INSTANTIATE), temp(new AST_Node_Definition(d, d->name)) {}
+  AST_Node_TempInst::AST_Node_TempInst(definition_template* d):
+      AST_Node(d ? d->name : string(), AT_INSTANTIATE),
+      temp(d ? new AST_Node_Definition(d, d->name) : NULL) {}
   AST_Node_TempInst::AST_Node_TempInst(AST_Node* d, string c): AST_Node(c, AT_INSTANTIATE), temp(d) {}
-  AST_Node_TempKeyInst::AST_Node_TempKeyInst(definition_template* t, const arg_key &k): AST_Node(t->name, AT_INSTBYKEY), temp(t), key(k) {}
+  AST_Node_TempKeyInst::AST_Node_TempKeyInst(definition_template* t, const arg_key &k):
+      AST_Node(t ? t->name : string(), AT_INSTBYKEY),
+      temp(t),
+      key(k) {}
   AST_Node_Array::AST_Node_Array(): AST_Node(AT_ARRAY) {}
   
   
@@ -1638,11 +1731,15 @@ namespace jdi
     AST_Node *r = o.root;
     o.root = root;
     root = r;
+
+    bool greater_is_op = o.tt_greater_is_op;
+    o.tt_greater_is_op = tt_greater_is_op;
+    tt_greater_is_op = greater_is_op;    
   }
   
   AST::AST():              root(NULL), tt_greater_is_op(true) {}
   AST::AST(AST_Node* r):   root(r),    tt_greater_is_op(true) {}
-  AST::AST(definition* d): root(new AST_Node_Definition(d, d->name)), tt_greater_is_op(true) {}
+  AST::AST(definition* d): root(d ? new AST_Node_Definition(d, d->name) : NULL), tt_greater_is_op(true) {}
   AST::AST(value v):       tt_greater_is_op(true) {
     root = new AST_Node(v.toString(), v.type == VT_STRING? AT_STRLITERAL : AT_DECLITERAL);
   }
@@ -1651,6 +1748,9 @@ namespace jdi
     return new AST(new AST_Node_TempKeyInst(temp, key));
   }
   AST* AST::create_from_access(definition_scope* scope, string id, string scope_op) {
+    if (!scope)
+      return NULL;
+	  
     return new AST(
       new AST_Node_Scope(
         new AST_Node_Definition(
