@@ -183,7 +183,6 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m)
   if (m == nullptr) {
     errStream << "Cannot write null protobuf message."
                << std::endl;
-              << std::endl;
     return false;
   }
 	
@@ -502,7 +501,14 @@ bool WriteTimeline(const fs::path &/*egm_root*/, const fs::path &dir,
   if (!CreateDirectory(dir))
     return false;
 
+  std::set<int> writtenSteps;
   for (auto &m : timeline.moments()) {
+    if (!writtenSteps.insert(m.step()).second) {
+      errStream << "Duplicate timeline moment step: "
+                << m.step() << " in " << dir << std::endl;
+      return false;
+    }
+	  
     const fs::path edlFile =
         dir / ("step[" + std::to_string(m.step()) + "].edl");
     std::ofstream fout{edlFile};
@@ -618,6 +624,9 @@ bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
       }
       break;
     default:
+      errStream << "Error: unsupported resource type: "
+                << static_cast<int>(res->type_case())
+                << std::endl;    
       return false;
   }
 
@@ -809,6 +818,12 @@ bool EGMFileFormat::WriteNode(buffers::TreeNode* folder, string dir,
   }
 
   tree << YAML::EndMap;
+  
+  if (!tree.good()) {
+    errStream << "Failed to serialize resource folder: "
+              << folder->name() << std::endl;
+    return false;
+  }
 
   return true;
 }
@@ -864,8 +879,15 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
     return false;
   }
 
-  std::fstream bin(projectRoot / "protobuf.bin",
-                   std::ios::out | std::ios::trunc | std::ios::binary);
+  std::string serializedBackup;
+  if (!project->SerializeToString(&serializedBackup)) {
+    errStream << "Failed to serialize protobuf backup."
+              << std::endl;
+    return false;
+  }
+
+  std::ofstream bin(projectRoot / "protobuf.bin",
+                    std::ios::out | std::ios::trunc | std::ios::binary);
   if (!bin) {
     errStream << "Failed to open protobuf backup file "
               << projectRoot / "protobuf.bin"
@@ -873,7 +895,9 @@ bool EGMFileFormat::WriteProject(Project* project, const fs::path& fPath) const 
     return false;
   }
 
-  if (!project->SerializeToOstream(&bin)) {
+  bin.write(serializedBackup.data(),
+            static_cast<std::streamsize>(serializedBackup.size()));
+  if (!bin) {
     errStream << "Failed to write protobuf backup file "
               << projectRoot / "protobuf.bin"
               << "!" << std::endl;
