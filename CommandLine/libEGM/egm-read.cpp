@@ -34,6 +34,7 @@
 #include <ctype.h>
 #include <set>
 #include <limits>
+#include <stdexcept>
 
 namespace proto = google::protobuf;
 using CppType = proto::FieldDescriptor::CppType;
@@ -155,24 +156,26 @@ bool ResolveResourceFilePath(
     return false;
 
   // Resource paths must use portable forward slashes.
-  // Reject Windows separators and drive/alternate-stream syntax
-  // regardless of the host operating system.
+  // Reject Windows separators, drive syntax and embedded NUL.
   if (value.find('\\') != std::string::npos ||
-      value.find(':') != std::string::npos)
+      value.find(':') != std::string::npos ||
+      value.find('\0') != std::string::npos)
     return false;
 
   const fs::path relativePath(value);
-
+  // Reject absolute paths and rooted paths on both platforms.
   if (relativePath.is_absolute() ||
       relativePath.has_root_name() ||
       relativePath.has_root_directory())
     return false;
-
+  // Reject parent traversal and explicit current-directory
+  // components to keep resource paths unambiguous.
   for (const auto& component : relativePath) {
-    if (component == "..")
+    if (component == ".." || component == ".")
       return false;
   }
 
+  // Preserve the existing resource-relative path semantics.
   resolvedPath = resourcePath / relativePath;
   return true;
 }
@@ -330,12 +333,10 @@ bool LoadShader(const fs::path& fPath,
   std::string vertexCode;
   std::string fragmentCode;
 
-  const bool vertexLoaded =
-      ReadTextFile(vertexFile, vertexCode);
-  const bool fragmentLoaded =
-      ReadTextFile(fragmentFile, fragmentCode);
+  if (!ReadTextFile(vertexFile, vertexCode))
+    return false;
 
-  if (!vertexLoaded || !fragmentLoaded)
+  if (!ReadTextFile(fragmentFile, fragmentCode))
     return false;
 
   shader.set_vertex_code(std::move(vertexCode));
@@ -348,6 +349,12 @@ bool LoadTimeLine(
     buffers::resources::Timeline& timeline) {
 
   const std::string delim = "step[";
+  
+  // Track existing and newly loaded steps in logarithmic time.
+  std::set<int> loadedSteps;
+  for (const auto& moment : timeline.moments()) {
+    loadedSteps.insert(moment.step());
+  }
 
   std::error_code ec;
   fs::directory_iterator it(fPath, ec);
@@ -373,12 +380,7 @@ bool LoadTimeLine(
       if (fs::is_symlink(status) ||
           !fs::is_regular_file(status)) {
         errStream << "Error: invalid timeline file "
-                  << file;
-
-        if (ec)
-          errStream << ": " << ec.message();
-
-        errStream << std::endl;
+                  << file << std::endl;
         return false;
       }
 		
@@ -421,21 +423,12 @@ bool LoadTimeLine(
         if (!ReadTextFile(file, code))
           return false;
           
-bool duplicateStep = false;
-
-for (int i = 0; i < timeline.moments_size(); ++i) {
-  if (timeline.moments(i).step() == step) {
-    duplicateStep = true;
-    break;
-  }
-}
-
-if (duplicateStep) {
-  errStream << "Error: duplicate timeline step "
-            << step << " in " << fPath
-            << std::endl;
-  return false;
-}
+        if (!loadedSteps.insert(step).second) {
+          errStream << "Error: duplicate timeline step "
+                    << step << " in " << fPath
+                    << std::endl;
+          return false;
+        }
 
         auto* moment = timeline.add_moments();
         moment->set_step(step);
@@ -461,7 +454,8 @@ if (duplicateStep) {
 bool EGMFileFormat::RecursivePackBuffer(google::protobuf::Message *m, int id,
                               YAML::Node& yaml, const fs::path& fPath,
                               int depth) const {
-								  
+	
+  try {								  
   constexpr int maxYamlDepth = 64;
 
   if (depth < 0 || depth >= maxYamlDepth) {
@@ -557,7 +551,16 @@ bool EGMFileFormat::RecursivePackBuffer(google::protobuf::Message *m, int id,
         }
 
         case CppType::CPPTYPE_STRING: {
-          for (const auto& n : node) {
+          for (const auto& n : node) {			  
+            if (!n.IsScalar()) {
+              errStream << "Error: expected scalar element in YAML sequence"
+                        << " in " << fPath
+                        << ", protobuf field: " << field->name()
+                        << ", line: " << n.Mark().line + 1
+                        << std::endl;
+              return false;
+            }
+			  
             const std::string value = n.as<std::string>();
 
             if (isFilePath) {
@@ -619,6 +622,11 @@ bool EGMFileFormat::RecursivePackBuffer(google::protobuf::Message *m, int id,
   }
   
   return true;
+  } catch (const YAML::Exception& ex) {
+    errStream << "Error: YAML exception while loading resource "
+              << fPath << ": " << ex.what() << std::endl;
+    return false;
+  }
 }
 
 namespace {
@@ -725,7 +733,7 @@ inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm)
 
       // See if we have an instance with matching a name
       auto instItr = std::find_if(instances->begin(), instances->end(),
-        [&instName](const buffers::resources::Room_Instance inst) {
+         [&instName](const buffers::resources::Room_Instance& inst) {
           return (inst.name() == instName);
         });
 
@@ -748,7 +756,7 @@ inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm)
       try {
         std::size_t parsedLength = 0;
         id = std::stoi(instName, &parsedLength);
-        if (parsedLength != instName.size())
+        if (parsedLength != instName.size() || id < 0)
           throw std::invalid_argument("invalid instance ID");      
       } catch (const std::exception&) {
         errStream << "Error: invalid instance ID \"" << instName
@@ -757,7 +765,7 @@ inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm)
       }
 
        instItr = std::find_if(instances->begin(), instances->end(),
-        [&id](const buffers::resources::Room_Instance inst) {
+        [&id](const buffers::resources::Room_Instance& inst) {
           return (inst.id() == id);
         });
 
@@ -913,7 +921,7 @@ bool EGMFileFormat::LoadTree(
     std::size_t depth) const {
 
   constexpr std::size_t maxTreeDepth = 256;
-  if (depth > maxTreeDepth) {
+  if (depth >= maxTreeDepth) {
     errStream << "Error: maximum resource tree depth exceeded in "
               << fPath << std::endl;
     return false;
@@ -925,8 +933,18 @@ bool EGMFileFormat::LoadTree(
     return false;
   }
 		
-  if (!FolderExists(fPath)) {
-    errStream << "Error: the folder " << fPath << " referenced in the project tree does not exist" << std::endl;
+  // Do not follow symbolic links when traversing the resource tree.
+  std::error_code directoryError;
+  const fs::file_status directoryStatus =
+      fs::symlink_status(fPath, directoryError);
+
+  if (directoryError ||
+      !fs::is_directory(directoryStatus)) {
+    errStream << "Error: invalid resource tree directory "
+              << fPath;
+    if (directoryError)
+      errStream << ": " << directoryError.message();
+    errStream << std::endl;
     return false;    
   }
 
@@ -1409,6 +1427,9 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
   buffers::TreeNode* game_root = temporaryGame.mutable_root();
   game_root->set_name("/");
 
+  // Keep resource ID changes local until the import succeeds.
+  ResourceIDMap temporaryMaxID = maxID;
+
   const YAML::Node treeNode = project["tree"];
 
   bool success = false;
@@ -1416,7 +1437,7 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
   if (!treeNode ||
       (treeNode.IsScalar() &&
        treeNode.as<std::string>() == "autogen")) {
-    success = LoadDirectory(egm_root, game_root, 0, maxID);
+     success = LoadDirectory(egm_root, game_root, 0, temporaryMaxID);
   } else {
     if (!treeNode.IsScalar()) {
       errStream << "Error: invalid project tree reference in "
@@ -1436,7 +1457,7 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
                   << treeFile << std::endl;
         return false;
       }
-      success = LoadTree(egm_root, tree["contents"], game_root, maxID);
+      success = LoadTree(egm_root, tree["contents"], game_root, temporaryMaxID);
     } catch (const YAML::Exception& ex) {
       errStream << "Error: failed to parse resource tree "
                 << treeFile << ": " << ex.what() << std::endl;
@@ -1452,6 +1473,7 @@ bool EGMFileFormat::LoadEGM(const fs::path& yamlFile, buffers::Game* game) const
     return false;
 
   game->CopyFrom(temporaryGame);
+  maxID = std::move(temporaryMaxID);
   return true; 
 }
 
@@ -1470,7 +1492,6 @@ std::unique_ptr<buffers::Project> EGMFileFormat::LoadProject(const fs::path& fNa
     return proj;
     
   if (!ResourceSanityCheck(proj->mutable_game()->mutable_root()))
-    return std::make_unique<buffers::Project>();
 
   return proj;
 }
