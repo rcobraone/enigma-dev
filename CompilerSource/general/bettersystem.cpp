@@ -182,7 +182,11 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
     {
       if (fcmd == nullptr)
         return -1;
-		
+      if (!has_balanced_quotes(fcmd))
+      {
+        std::cerr << "ENIGMA: Unbalanced quotes in command\n";
+        return -1;
+      }		
       while (is_useless(*fcmd))
         fcmd++;
       if (!*fcmd)
@@ -265,6 +269,11 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       HANDLE handleout = INVALID_HANDLE_VALUE, handleerr = INVALID_HANDLE_VALUE;
       HANDLE conin = INVALID_HANDLE_VALUE;
       HANDLE conout = INVALID_HANDLE_VALUE;
+      HANDLE std_handle_copies[3] = {
+          INVALID_HANDLE_VALUE,
+          INVALID_HANDLE_VALUE,
+          INVALID_HANDLE_VALUE
+      };
 
       auto close_redirect_handles = [&]() {
         if (conin != INVALID_HANDLE_VALUE) {
@@ -284,6 +293,12 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           CloseHandle(handleout);
           handleout = INVALID_HANDLE_VALUE;
         }
+        for (HANDLE& handle : std_handle_copies) {
+          if (handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(handle);
+            handle = INVALID_HANDLE_VALUE;
+          }
+        }        
       };
       
       if (redirout != "" or redirerr != "")
@@ -366,6 +381,37 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
               StartupInfo.hStdError == INVALID_HANDLE_VALUE)
             StartupInfo.hStdError = conout;
         }
+
+        HANDLE* standard_handles[] = {
+            &StartupInfo.hStdInput,
+            &StartupInfo.hStdOutput,
+            &StartupInfo.hStdError
+        };
+
+        for (size_t i = 0; i < 3; ++i) {
+          HANDLE source = *standard_handles[i];
+
+          if (source == handleout ||
+              source == handleerr ||
+              source == conin ||
+              source == conout)
+            continue;
+
+          HANDLE duplicate = INVALID_HANDLE_VALUE;
+          if (!DuplicateHandle(
+                  GetCurrentProcess(), source,
+                  GetCurrentProcess(), &duplicate,
+                  0, TRUE, DUPLICATE_SAME_ACCESS)) {
+            const DWORD error = GetLastError();
+            cerr << "ENIGMA: Cannot duplicate standard handle: "
+                 << error << "\n";
+            close_redirect_handles();
+            return -1;
+          }
+
+          std_handle_copies[i] = duplicate;
+          *standard_handles[i] = duplicate;
+        }        
       }
 
       void* Cenviron_use = NULL;
@@ -453,10 +499,9 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       DWORD creationFlags = CREATE_DEFAULT_ERROR_MODE;
       if (build_enable_stop)
         creationFlags |= CREATE_NEW_PROCESS_GROUP;
-      string mutable_parameters = parameters;
       if (CreateProcessA(application_name.c_str(),
-                         mutable_parameters.empty() ? NULL :
-                         &mutable_parameters[0],
+                         parameters.empty() ? NULL :
+                         &parameters[0],
                          NULL,&inheritibility,TRUE,creationFlags,
                          Cenviron_use,NULL,&StartupInfo,&ProcessInformation))
       {
@@ -551,11 +596,17 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           path[pos] = ';';
       }
 
-      path.insert(0, "PATH=");
-      path += ";";
+
       const char* system_path = getenv("PATH");
-      if (system_path)
+      if (system_path && *system_path)
+      {
+        if (!path.empty() && path.back() != ';')
+          path.push_back(';');
         path += system_path;
+      }
+
+      path.insert(0, "PATH=");
+        
       const char *eCenviron[2] = { path.c_str(), NULL };
       return e_exec(cmd, eCenviron);
     }
@@ -583,6 +634,45 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 #endif
 
     using std::vector;
+    static int open_redirection_file(const string& path)
+    {
+      int fd;
+      do {
+        fd = open(path.c_str(),
+                  O_WRONLY | O_CREAT | O_NOFOLLOW |
+                  O_NONBLOCK | O_NOCTTY,
+                  laxpermissions);
+      } while (fd == -1 && errno == EINTR);
+
+      if (fd == -1)
+        return -1;
+
+      struct stat st;
+      if (fstat(fd, &st) == -1)
+      {
+        const int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+      }
+
+      if (!S_ISREG(st.st_mode))
+      {
+        close(fd);
+        errno = EINVAL;
+        return -1;
+      }
+
+      if (ftruncate(fd, 0) == -1)
+      {
+        const int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+      }
+
+      return fd;
+    }
 
 #if CURRENT_PLATFORM_ID == OS_FREEBSD
     vector<pid_t> ProcIdFromParentProcId(pid_t parentProcId) {
@@ -650,7 +740,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       }
     }
 #elif CURRENT_PLATFORM_ID == OS_LINUX
-    void WaitForAllChildrenToDie(pid_t pid, int *) {
+    void WaitForAllChildrenToDie(pid_t pid, int *status) {
       int child_status = 0;
       int* wait_status = status ? status : &child_status;      
       while (true) {
@@ -684,10 +774,13 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
                 break;
             }
         }
+        // Do not silently use the parent process PATH
+        // when an explicit environment was supplied.
+        if (!path_env)
+            return false;
+    } else {
+        path_env = getenv("PATH");        
     }
-
-    if (!path_env)
-        path_env = getenv("PATH");
 
     if (!path_env)
         return false;
@@ -837,9 +930,6 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           for (const char** i = Cenviron; *i; ++i) {
             const char* separator = strchr(*i, '=');
             if (!separator || separator == *i) {
-              for (int j = 1; j < argv; ++j)
-                free(argv[j]);
-              free(argv);
               return -1;
             }
 			  
@@ -860,6 +950,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       }
       catch (const std::bad_alloc&)
       {
+        close_redirect_handles();		  
         return -1;
       }
 
@@ -914,10 +1005,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
               _exit(127);
           }
         else {
-          const int filedes = open(
-              redirout.c_str(),
-              O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
-              laxpermissions);
+          const int filedes = open_redirection_file(redirout);
           if (filedes == -1) {
             static const char message[] =
                 "ENIGMA: Cannot open stdout redirection file\n";
@@ -951,10 +1039,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
               _exit(127);
           }
         else if (redirerr != redirout) {
-          const int filedes = open(
-              redirerr.c_str(),
-              O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW,
-              laxpermissions);
+          const int filedes = open_redirection_file(redirerr);
           if (filedes == -1) {
             static const char message[] =
                 "ENIGMA: Cannot open stderr redirection file\n";
