@@ -39,6 +39,8 @@
 #include <cstdio>
 #include <map>
 #include <cerrno>
+#include <climits>
+#include <cstdint>
 
 using namespace std;
 using namespace jdip;
@@ -540,7 +542,8 @@ namespace jdip
         AST_Node *right = parse_expression(ast, token, precedence::scope + 1);
         if (!right) {
           token.report_error(cparse->herr, "Expected qualified-id for scope access");
-          return left_node;
+          delete left_node;
+          return NULL;
         }
         left_node = new AST_Node_Scope(left_node,right,"::");
         break;
@@ -761,10 +764,15 @@ namespace jdip
                     delete left_node;
                     return NULL;
                   }
-                  AST_Node_Cast* nr = new AST_Node_Cast(operand, ft);
-                  if (token.type != TT_RIGHTPARENTH)
+                  if (token.type != TT_RIGHTPARENTH) {
                     token.report_errorf(cparse->herr, "Expected closing parenthesis before %s");
-                  else token = get_next_token();
+                    delete operand;
+                    delete left_node;
+                    cparse->lex = lb.fallback_lexer;
+                    return NULL;
+                  }
+                  token = get_next_token();
+                  AST_Node_Cast* nr = new AST_Node_Cast(operand, ft);
                   nr->content = nr->cast_type.toString();
                   delete left_node;
                   left_node = nr;
@@ -787,7 +795,8 @@ namespace jdip
             ast->tt_greater_is_op = gtio;
             if (!params) {
               token.report_error(cparse->herr, "Expected secondary expression after binary operator");
-              return left_node;
+              delete left_node;
+              return NULL;
             }
             if (token.type != TT_RIGHTPARENTH) {
               token.report_errorf(cparse->herr, "Expected closing parenthesis here before %s");
@@ -808,7 +817,8 @@ namespace jdip
           AST_Node *right = parse_expression(ast, token, precedence::comma);
           if (!right) {
             token.report_error(cparse->herr, "Expected secondary expression after comma");
-            return left_node;
+            delete left_node;
+            return NULL;
           }
           left_node = new AST_Node_Binary(left_node,right,op);
         } break;
@@ -821,7 +831,8 @@ namespace jdip
           AST_Node *indx = parse_expression(ast, token, precedence::comma);
           if (!indx) {
             token.report_error(cparse->herr, "Expected index for array subscript");
-            return left_node;
+            delete left_node;
+            return NULL;
           }
           left_node = new AST_Node_Subscript(left_node, indx);
           if (token.type != TT_RIGHTBRACKET) {
@@ -968,6 +979,10 @@ static bool parse_integer_literal(
           errc.report_error("Invalid or out-of-range floating-point literal");
           return value();
         }
+        
+        if (suffix == "f" || suffix == "F")
+          return value(static_cast<double>(
+              static_cast<float>(parsed)));
 
         return value(parsed);
       }
@@ -984,6 +999,11 @@ static bool parse_integer_literal(
           errc.report_error("Invalid integer literal suffix");
           return value();
         }
+      }
+      if (unsigned_suffix_count != 0) {
+        errc.report_error(
+            "Unsigned integer literals are not supported by JDI value storage");
+        return value();
       }
 
       if (unsigned_suffix_count > 1 || long_suffix_count > 2) {
@@ -1040,6 +1060,8 @@ static bool parse_integer_literal(
       return value();
     }
     value e = exp->eval(errc);
+    if (e.type == VT_NONE || e.type == VT_DEPENDENT)
+      return e;
     return value_boolean(e)?
       (left?left->eval(errc):   (errc.report_error("Bad ternary left operand: cannot be evaluated"), value())):
       (right?right->eval(errc): (errc.report_error("Bad ternary right operand: cannot be evaluated"), value()));
@@ -1059,9 +1081,16 @@ static bool parse_integer_literal(
       errc.report_error("Internal error: Operator has no definition");
       return value();
     }
-    value l = left->eval(errc), r = right->eval(errc);
-    value res = s.operate(l, r);
-    return res;
+
+    const value l = left->eval(errc);
+    if (l.type == VT_NONE || l.type == VT_DEPENDENT)
+      return l;
+
+    const value r = right->eval(errc);
+    if (r.type == VT_NONE || r.type == VT_DEPENDENT)
+      return r;
+
+    return s.operate(l, r);
   }
   value AST_Node_Scope::eval(const error_context &errc) const {
     if (!left || !right) {
@@ -1082,7 +1111,7 @@ static bool parse_integer_literal(
       if (res.def->flags & DEF_DEPENDENT)
         return value(VT_DEPENDENT);
       errc.report_error("AST evaluation failure: No `" + right->content + "' found in " + res.def->kind() + " `" + res.def->name + "'");
-      return value(long(0));
+      return value();
     }
     return ((definition_valued*)d)->value_of;
   }
@@ -1101,16 +1130,20 @@ static bool parse_integer_literal(
         errc.report_error("No method to unary (operator" + content + ")!");
         return value();
       }
-      value b4 = operand->eval(errc), after = si->second.operate_unary_pre(b4);
-      return after;
+      const value b4 = operand->eval(errc);
+      if (b4.type == VT_NONE || b4.type == VT_DEPENDENT)
+        return b4;
+      return si->second.operate_unary_pre(b4);
     }
     else {
       if (!si->second.operate_unary_post) {
         errc.report_error("No method to unary (operator" + content + ")!");
         return value();
       }
-      value b4 = operand->eval(errc), after = si->second.operate_unary_post(b4);
-      return after;
+      const value b4 = operand->eval(errc);
+      if (b4.type == VT_NONE || b4.type == VT_DEPENDENT)
+        return b4;
+      return si->second.operate_unary_post(b4);
     }
   }
   /*value AST_Node_Group::eval() {
@@ -1127,11 +1160,27 @@ static bool parse_integer_literal(
   value AST_Node_sizeof::eval(const error_context &errc) const {
     if (!operand) {
       errc.report_error("Computing size of invalid type");
-      return 0L;
+      return value();
     }
-    definition *cd = operand->coerce(errc).def;
-    return cd? (long)cd->size_of(errc) : 0;
-  }
+    definition* cd = operand->coerce(errc).def;
+
+    if (cd == arg_key::abstract)
+     return value(VT_DEPENDENT);
+
+    if (!cd) {
+    errc.report_error("Cannot determine size of expression");
+     return value();
+    }
+    const size_t size = cd->size_of(errc);
+
+    if (static_cast<uintmax_t>(size) >
+        static_cast<uintmax_t>(LONG_MAX)) {
+        errc.report_error("Type size exceeds supported integer range");
+        return value();
+    }
+    
+    return value(static_cast<long>(size));
+}
   value AST_Node_Cast::eval(const error_context &errc) const {
     if (!operand || !cast_type.def) {
       errc.report_error("Invalid cast type");
@@ -1150,7 +1199,8 @@ static bool parse_integer_literal(
           return value((long)(int)source);
       else if (cast_type.flags & builtin_flag__short)
         if (cast_type.flags & builtin_flag__unsigned)
-          return value((long)source);
+          return value(static_cast<long>(
+              static_cast<unsigned short>(static_cast<long>(source))));
         else
           return value((long)(short)(long)source);
       else
@@ -1237,6 +1287,8 @@ static bool parse_integer_literal(
       value av = left->eval(errc);
       if (av.type == VT_NONE)
         return av;
+      if (av.type == VT_DEPENDENT)
+        return av;       
       if (av.type != VT_STRING) {
         errc.report_error("Subscripted expression is not an array or string");
         return value();
@@ -1244,7 +1296,8 @@ static bool parse_integer_literal(
       string str = (string)av;
       if (ivl >= str.length())
         return value(0L);
-      return value(long(str[ivl]));
+      return value(static_cast<long>(
+          static_cast<unsigned char>(str[ivl])));
     }
   }
   value AST_Node_TempInst::eval(const error_context &errc) const {
@@ -1437,6 +1490,8 @@ full_type AST_Node::coerce(const error_context &) const {
       case '~': return operand->coerce(errc);
       case '*': {
         full_type res = operand->coerce(errc);
+        if (res.def == arg_key::abstract)
+          return res;       
         if (!res.def || !res.refs.size()) {
           errc.report_error("Invalid unary dereference: operand is not a pointer");
           return full_type();
@@ -1446,6 +1501,8 @@ full_type AST_Node::coerce(const error_context &) const {
       }
       case '&': {
         full_type res = operand->coerce(errc);
+        if (res.def == arg_key::abstract)
+          return res;        
         if (!res.def)
           return full_type();
         res.refs.push(ref_stack::RT_POINTERTO);
@@ -1481,6 +1538,12 @@ full_type AST_Node::coerce(const error_context &) const {
 
     if (bound) {
       const value bound_value = bound->eval(errc);
+      
+      if (bound_value.type == VT_DEPENDENT)
+        return arg_key::abstract;
+
+      if (bound_value.type == VT_NONE)
+        return full_type();
 
       if (bound_value.type != VT_INTEGER) {
         errc.report_error("Array allocation bound must be an integer");
@@ -1512,6 +1575,8 @@ full_type AST_Node::coerce(const error_context &) const {
       return full_type();
     }
     full_type res = left->coerce(errc);
+    if (res.def == arg_key::abstract)
+      return res;    
     if (!res.refs.size()) {
       // FIXME: Look up operator[] here; check for return type
       if (index->type != AT_ARRAY) {
