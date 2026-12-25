@@ -217,7 +217,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         int redirchr = 0;
         string pcur = cutout_block(fcmd, pos, qued);
         
-        if (pcur.empty())
+        if (pcur.empty() && !qued)
           continue;
 
         if (!pcur.empty() && !redirchr && !qued &&
@@ -245,7 +245,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         }
         else
         {
-         parameters += " " + pcur;
+         parameters += " " + quote_windows_argument(pcur);
         }
       }
     myReplace(redirout, "\"", "");
@@ -490,6 +490,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         }
         catch (const std::bad_alloc&)
         {
+		  close_redirect_handles();
           return -1;
         }
 
@@ -538,6 +539,17 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
             const DWORD error = GetLastError();
             cerr << "ENIGMA: WaitForSingleObject failed: "
                  << error << "\n";
+
+            if (TerminateProcess(
+                    ProcessInformation.hProcess,
+                    ERROR_PROCESS_ABORTED))
+            {
+              const DWORD terminate_status =
+                  WaitForSingleObject(
+                      ProcessInformation.hProcess, INFINITE);
+              if (terminate_status != WAIT_OBJECT_0)
+                cerr << "ENIGMA: Failed to confirm process termination\n";
+            }                 
           } else {
             cerr << "ENIGMA: Unexpected process wait result: "
                  << wait_status << "\n";
@@ -930,6 +942,8 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
           for (const char** i = Cenviron; *i; ++i) {
             const char* separator = strchr(*i, '=');
             if (!separator || separator == *i) {
+              std::cerr
+                  << "ENIGMA: Invalid environment entry\n";				
               return -1;
             }
 			  
@@ -949,8 +963,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         usenviron.push_back(nullptr);
       }
       catch (const std::bad_alloc&)
-      {
-        close_redirect_handles();		  
+      {	  
         return -1;
       }
 
