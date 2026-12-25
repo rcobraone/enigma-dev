@@ -35,6 +35,7 @@
 #include <set>
 #include <limits>
 #include <stdexcept>
+#include <memory>
 
 namespace proto = google::protobuf;
 using CppType = proto::FieldDescriptor::CppType;
@@ -295,7 +296,14 @@ bool ReadTextFile(const fs::path& filePath, std::string& contents) {
     return false;
   }
 
-  contents.resize(static_cast<std::size_t>(fileSize));
+  try {
+    contents.resize(static_cast<std::size_t>(fileSize));
+  } catch (const std::exception& ex) {
+    errStream << "Error: cannot allocate memory for file "
+              << filePath << ": " << ex.what() << std::endl;
+    contents.clear();
+    return false;
+  }
 
   if (fileSize > 0) {
     input.read(contents.data(),
@@ -352,6 +360,13 @@ bool LoadTimeLine(
   
   // Track existing and newly loaded steps in logarithmic time.
   std::set<int> loadedSteps;
+
+  struct PendingMoment {
+    int step;
+    std::string code;
+  };
+  std::vector<PendingMoment> pendingMoments;
+  
   for (const auto& moment : timeline.moments()) {
     loadedSteps.insert(moment.step());
   }
@@ -430,9 +445,7 @@ bool LoadTimeLine(
           return false;
         }
 
-        auto* moment = timeline.add_moments();
-        moment->set_step(step);
-        moment->set_code(std::move(code));
+         pendingMoments.push_back({step, std::move(code)});
       }
     }
 
@@ -443,6 +456,12 @@ bool LoadTimeLine(
                 << fPath << ": " << ec.message() << std::endl;
       return false;
     }
+  }
+  // Commit loaded moments only after the directory was read successfully.
+  for (auto& pending : pendingMoments) {
+    auto* moment = timeline.add_moments();
+    moment->set_step(pending.step);
+    moment->set_code(std::move(pending.code));
   }
 
   return true;
@@ -667,7 +686,13 @@ inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm)
     return false;
   }
 
-  // Use the actual Protobuf collection, not a local copy.
+  // Stage all changes to avoid partially modifying the room on failure.
+  auto* destination = rm;
+  buffers::resources::Room stagedRoom;
+  stagedRoom.CopyFrom(*rm);
+  rm = &stagedRoom;
+
+  // Use the staged Protobuf collection.
   auto* instances = rm->mutable_instances();
 
   while (it != end) {
@@ -780,6 +805,9 @@ inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm)
       }
     }
   }
+
+  destination->CopyFrom(stagedRoom);
+  
   return true;  
 }
 
@@ -859,7 +887,18 @@ if (m->GetDescriptor() != expected.GetDescriptor()) {
     return true;
   }
 
+  // Stage resource changes until all parsing and EDL loading succeeds.
+  std::unique_ptr<google::protobuf::Message> staged(m->New());
+
+  if (!staged) {
+    errStream << "Error: unable to allocate temporary resource "
+              << fPath << std::endl;
+    return false;
+  }
+
+  staged->CopyFrom(*m);
   const fs::path yamlFile = fPath.string() + "/properties.yaml";
+
   // Reject symbolic links and non-regular YAML files.
   std::error_code statusError;
   const fs::file_status yamlStatus =
@@ -881,7 +920,7 @@ if (m->GetDescriptor() != expected.GetDescriptor()) {
 
     YAML::Node yaml = YAML::Load(yamlContents);
 
-    if (!RecursivePackBuffer(m, id, yaml, fPath, 0))
+    if (!RecursivePackBuffer(staged.get(), id, yaml, fPath, 0))
       return false;
   } catch (const YAML::Exception& ex) {
     errStream << "Error: failed to load resource YAML "
@@ -904,11 +943,12 @@ if (m->GetDescriptor() != expected.GetDescriptor()) {
 	 
   if (!LoadInstanceEDL(
           fPath,
-          static_cast<buffers::resources::Room*>(m))) {
+          static_cast<buffers::resources::Room*>(staged.get()))) {
     return false;
   }
 }
-
+  // Commit only after the entire resource has loaded successfully.
+  m->CopyFrom(*staged);
   return true;
 }
 
@@ -947,6 +987,10 @@ bool EGMFileFormat::LoadTree(
     errStream << std::endl;
     return false;    
   }
+  // Stage tree and resource IDs until all entries load successfully.
+  buffers::TreeNode stagedBuffer;
+  stagedBuffer.CopyFrom(*buffer);
+  ResourceIDMap stagedMaxID = maxID;
 
   for (auto n : yaml) {
     if (!n.IsMap()) {
@@ -955,7 +999,7 @@ bool EGMFileFormat::LoadTree(
       return false;
     }
 	  
-    buffers::TreeNode* b = buffer->mutable_folder()->add_children();
+    buffers::TreeNode* b = stagedBuffer.mutable_folder()->add_children();
     if (n["folder"]) {
       if (!n["folder"].IsScalar() ||
           !n["contents"] ||
@@ -981,7 +1025,7 @@ bool EGMFileFormat::LoadTree(
       
       b->set_name(name);
       b->mutable_folder();
-      if (!LoadTree(fPath / name, n["contents"], b, maxID, depth + 1))
+      if (!LoadTree(fPath / name, n["contents"], b, stagedMaxID, depth + 1))
         return false;
     } else {
       if (!n["name"] || !n["name"].IsScalar() ||
@@ -1040,8 +1084,8 @@ bool EGMFileFormat::LoadTree(
       if (factory != factoryMap.end()) {
 
         // Update our max id per res
-        if (maxID[factory->second.type] < id)
-          maxID[factory->second.type] = id;
+        if (stagedMaxID[factory->second.type] < id)
+          stagedMaxID[factory->second.type] = id;
 
         const fs::path resourcePath =
             fPath / (name + factory->second.ext);
@@ -1055,6 +1099,9 @@ bool EGMFileFormat::LoadTree(
       }
     }
   }
+  // Commit only after every entry has been processed successfully.
+  buffer->CopyFrom(stagedBuffer);
+  maxID = stagedMaxID;
 
   return true;
 }
@@ -1089,6 +1136,8 @@ bool EGMFileFormat::LoadDirectory(
               << fPath << std::endl;
     return false;
   }
+  // Stage resource IDs until this directory is loaded successfully.
+  ResourceIDMap stagedMaxID = maxID;
 
   std::set<fs::directory_entry, decltype(&fsCompare)> files(fsCompare);
 
@@ -1157,60 +1206,59 @@ bool EGMFileFormat::LoadDirectory(
       const auto factory = extFactoryMap.find(ext);
 
       if (factory != extFactoryMap.end()) {
-        int& nextID = maxID.at(factory->second.type);
+        int& nextID = stagedMaxID.at(factory->second.type);
         if (nextID == std::numeric_limits<int>::max()) {
           errStream << "Error: resource ID limit reached in "
                     << fPath << std::endl;
           return false;
         }
 		  
-        buffers::TreeNode* child =
-            n->mutable_folder()->add_children();
-
-        child->set_name(path.stem().string());
+        buffers::TreeNode stagedChild;
+        stagedChild.set_name(path.stem().string());
 
         if (!LoadResource(
                 path,
-                factory->second.func(child),
-                nextID++)) {
+                factory->second.func(&stagedChild),
+                nextID)) {
           return false;
         }
+        n->mutable_folder()->add_children()->CopyFrom(stagedChild);
+        ++nextID;        
       } else {
-        buffers::TreeNode* child =
-            n->mutable_folder()->add_children();
+        buffers::TreeNode stagedChild;
+        stagedChild.set_name(path.filename().string());
+        stagedChild.mutable_folder();
 
-        child->set_name(path.filename().string());
-        child->mutable_folder();
-
-        if (!LoadDirectory(path, child, depth + 1, maxID))
+        if (!LoadDirectory(path, &stagedChild, depth + 1, stagedMaxID))
           return false;
+
+        n->mutable_folder()->add_children()->CopyFrom(stagedChild);         
       }
 
       continue;
     }
 
     if (ext == ".edl") {
-      int& nextID = maxID.at(Type::kScript);
+      int& nextID = stagedMaxID.at(Type::kScript);
       if (nextID == std::numeric_limits<int>::max()) {
         errStream << "Error: script ID limit reached in "
                   << fPath << std::endl;
         return false;
       }
 		
-      buffers::TreeNode* child =
-          n->mutable_folder()->add_children();
-
-      child->set_name(path.stem().string());
+      buffers::TreeNode stagedChild;
+      stagedChild.set_name(path.stem().string());
 
       if (!LoadResource(
               path,
-              extFactoryMap.at(".edl").func(child),
-              nextID++)) {
+              extFactoryMap.at(".edl").func(&stagedChild),
+              nextID)) {
         return false;
       }
-
+      n->mutable_folder()->add_children()->CopyFrom(stagedChild);
+      ++nextID;
     } else if (ext == ".vert") {
-      int& nextID = maxID.at(Type::kShader);
+      int& nextID = stagedMaxID.at(Type::kShader);
       if (nextID == std::numeric_limits<int>::max()) {
         errStream << "Error: shader ID limit reached in "
                   << fPath << std::endl;
@@ -1220,19 +1268,21 @@ bool EGMFileFormat::LoadDirectory(
       const fs::path shaderPath =
           path.parent_path() / (path.stem().string() + ".shdr");
 
-      buffers::TreeNode* child =
-          n->mutable_folder()->add_children();
-
-      child->set_name(path.stem().string());
+      buffers::TreeNode stagedChild;
+      stagedChild.set_name(path.stem().string());
 
       if (!LoadResource(
               shaderPath,
-              extFactoryMap.at(".shdr").func(child),
-              nextID++)) {
+              extFactoryMap.at(".shdr").func(&stagedChild),
+              nextID)) {
         return false;
       }
+      n->mutable_folder()->add_children()->CopyFrom(stagedChild);
+      ++nextID;      
     }
   }
+  // Commit IDs only after the directory has loaded successfully.
+  maxID = std::move(stagedMaxID);
 
   return true;
 }
