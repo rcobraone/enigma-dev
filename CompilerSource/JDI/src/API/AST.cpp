@@ -29,11 +29,6 @@
 #include <Parser/context_parser.h>
 #include <API/compile_settings.h>
 #include <iostream>
-
-#if !defined(__APPLE__) && !defined(__FreeBSD__) && !defined(__DragonFly__)
-#include <malloc.h>
-#endif
-
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
@@ -56,6 +51,11 @@ using namespace parse_bacics::visible;
 
 static inline string unescape(volatile const char* str, size_t len) {
   string res;
+
+  if (str == nullptr || len == 0) {
+    return res;
+  }
+ 
   size_t begin = 0;
   size_t end = len;
 
@@ -115,11 +115,20 @@ static inline string unescape(volatile const char* str, size_t len) {
  }
 
 inline long parselong(const string& s) {
-  unsigned long res = 0;
-  for (size_t i = 0; i < s.length(); ++i)
+  uint32_t res = 0;
+
+  for (size_t i = 0; i < s.length(); ++i) {
     res = (res << 8) |
-          static_cast<unsigned char>(s[i]);
-  return static_cast<long>(res);
+          static_cast<uint32_t>(
+              static_cast<unsigned char>(s[i]));
+  }
+
+  const int64_t signed_res =
+      (res <= static_cast<uint32_t>(INT32_MAX))
+          ? static_cast<int64_t>(res)
+          : static_cast<int64_t>(res) - (INT64_C(1) << 32);
+
+  return static_cast<long>(signed_res);
 }
 
 namespace jdip
@@ -913,8 +922,11 @@ static bool parse_integer_literal(
     int base,
     long& result)
 {
-    if (text.empty())
+    if (text.empty() ||
+        text[0] < '0' ||
+        text[0] > '9') {
         return false;
+    }
 
     errno = 0;
     char* end = NULL;
@@ -986,27 +998,17 @@ static bool parse_integer_literal(
 
         return value(parsed);
       }
-
-      unsigned int unsigned_suffix_count = 0;
-      unsigned int long_suffix_count = 0;
-
-      for (char ch : suffix) {
-        if (ch == 'u' || ch == 'U')
-          ++unsigned_suffix_count;
-        else if (ch == 'l' || ch == 'L')
-          ++long_suffix_count;
-        else {
-          errc.report_error("Invalid integer literal suffix");
-          return value();
-        }
-      }
-      if (unsigned_suffix_count != 0) {
+        if (suffix.find_first_of("uU") != string::npos) {
         errc.report_error(
             "Unsigned integer literals are not supported by JDI value storage");
         return value();
       }
 
-      if (unsigned_suffix_count > 1 || long_suffix_count > 2) {
+      if (suffix != "" &&
+          suffix != "l" &&
+          suffix != "L" &&
+          suffix != "ll" &&
+          suffix != "LL") {
         errc.report_error("Invalid integer literal suffix");
         return value();
       }
@@ -1293,8 +1295,8 @@ static bool parse_integer_literal(
         errc.report_error("Subscripted expression is not an array or string");
         return value();
 	}
-      string str = (string)av;
-      if (ivl >= str.length())
+      const string str = static_cast<string>(av);
+      if (ivl >= str.size())
         return value(0L);
       return value(static_cast<long>(
           static_cast<unsigned char>(str[ivl])));
@@ -1331,19 +1333,10 @@ full_type AST_Node::coerce(const error_context &) const {
         return res;
 
     const size_t length = content.length();
+    const bool is_floating =
+        content.find_first_of(".eE") != string::npos;
 
-    // Integer suffixes.
-    for (size_t i = length; i > 0 && is_letter(content[i - 1]); --i) {
-        const char suffix = content[i - 1];
-
-        if (suffix == 'l' || suffix == 'L')
-            res.flags |= builtin_flag__long;
-        else if (suffix == 'u' || suffix == 'U')
-            res.flags |= builtin_flag__unsigned;
-    }
-
-    // Floating-point notation.
-    if (content.find_first_of(".eE") != string::npos) {
+    if (is_floating) {
         res.def = builtin_type__double;
 
         for (size_t i = length; i > 0 && is_letter(content[i - 1]); --i) {
@@ -1352,6 +1345,17 @@ full_type AST_Node::coerce(const error_context &) const {
                 break;
             }
         }
+    } else {
+        // Integer suffixes.
+        for (size_t i = length;
+             i > 0 && is_letter(content[i - 1]); --i) {
+            const char suffix = content[i - 1];
+
+            if (suffix == 'l' || suffix == 'L')
+                res.flags |= builtin_flag__long;
+            else if (suffix == 'u' || suffix == 'U')
+                res.flags |= builtin_flag__unsigned;
+        }        
     }
     return res;
 
@@ -1363,7 +1367,24 @@ full_type AST_Node::coerce(const error_context &) const {
       errc.report_error("Invalid binary expression: missing operand");
       return full_type();
     }    
-    return left->coerce(errc);
+
+    full_type left_type = left->coerce(errc);
+
+    if (left_type.def == arg_key::abstract)
+      return left_type;
+
+    if (!left_type.def)
+      return full_type();
+
+    full_type right_type = right->coerce(errc);
+
+    if (right_type.def == arg_key::abstract)
+      return right_type;
+
+    if (!right_type.def)
+      return full_type();
+
+    return left_type;
   }
   
   full_type AST_Node_Scope::coerce(const error_context &errc) const {
@@ -1397,7 +1418,11 @@ full_type AST_Node::coerce(const error_context &) const {
     return res;
   }
   
-  full_type AST_Node_Cast::coerce(const error_context &) const {
+  full_type AST_Node_Cast::coerce(const error_context &errc) const {
+    if (!operand || !cast_type.def) {
+      errc.report_error("Invalid cast expression");
+      return full_type();
+    }
     return cast_type;
   }
   
@@ -1432,7 +1457,16 @@ full_type AST_Node::coerce(const error_context &) const {
         errc.report_error("Invalid function call: null argument");
         return full_type();
       }
-      param_types.push_back((*it)->coerce(errc));
+
+      full_type param_type = (*it)->coerce(errc);
+
+      if (param_type.def == arg_key::abstract)
+        return arg_key::abstract;
+
+      if (!param_type.def)
+        return full_type();
+
+      param_types.push_back(param_type);
   }
     //definition_function* df = (definition_function*)((AST_Node_Definition*)func)->def;
     // TODO: Overload resolution
@@ -1459,6 +1493,12 @@ full_type AST_Node::coerce(const error_context &) const {
     }
 	  
     full_type t1 = left->coerce(errc), t2 = right->coerce(errc);
+
+    if (!t1.def || !t2.def) {
+      errc.report_error("Cannot determine ternary operand types");
+      return full_type();
+    }
+    
     // FIXME: introduce common type resolution here using whatever casts_to() is used in overload resolution
     if (t1 != t2) {
       errc.report_error("ERROR: Operands to ternary operator differ in type.");
@@ -1487,7 +1527,17 @@ full_type AST_Node::coerce(const error_context &) const {
     switch (content[0]) {
       case '+':
       case '-':
-      case '~': return operand->coerce(errc);
+      case '~': {
+        full_type operand_type = operand->coerce(errc);
+
+        if (operand_type.def == arg_key::abstract)
+          return operand_type;
+
+        if (!operand_type.def)
+          return full_type();
+
+        return operand_type;
+      }
       case '*': {
         full_type res = operand->coerce(errc);
         if (res.def == arg_key::abstract)
@@ -1525,6 +1575,10 @@ full_type AST_Node::coerce(const error_context &) const {
       }
 		
       full_type res = elements[0]->coerce(errc);
+      if (!res.def) {
+        return full_type();
+      }
+      
       res.refs.push_array(elements.size());
       return res;
     }
@@ -1576,7 +1630,9 @@ full_type AST_Node::coerce(const error_context &) const {
     }
     full_type res = left->coerce(errc);
     if (res.def == arg_key::abstract)
-      return res;    
+      return res;
+    if (!res.def)
+      return full_type();          
     if (!res.refs.size()) {
       // FIXME: Look up operator[] here; check for return type
       if (index->type != AT_ARRAY) {
