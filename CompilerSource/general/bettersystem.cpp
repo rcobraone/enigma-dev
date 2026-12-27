@@ -65,56 +65,55 @@ inline char* scopy(string& str)
   return np;
 }
 #if CURRENT_PLATFORM_ID == OS_WINDOWS
-  #define cut_beginning_string(x) (x)
-  #define cut_termining_string(x) ((x)+1)
-#else
-  #define cut_beginning_string(x) ((x)+1)
-  #define cut_termining_string(x) ((x)-1)
+  // Quoted arguments are unescaped by cutout_block() 
+  // before quote_windows_argument() builds the command line. 
 #endif
+#define cut_beginning_string(x) ((x)+1) 
+#define cut_termining_string(x) ((x)-1)
+
 inline string cutout_block(const char* source, pt& pos, bool& qed)
 {
-  pt spos = pos;
+
   qed = false;
   string ret;
 
-  if (source[pos] == '"' and (qed = true))
-  { DoubleQuoteInBlock:
-    while (source[++pos])
-    {
-      if (source[pos] == '"')
-        break;
-      if (source[pos] == '\\' && source[pos + 1])
-        ++pos;
-    }
-   ret += string(source + cut_beginning_string(spos), cut_termining_string(pos-spos));
-    if (source[pos])
-      ++pos;
-  }
-  else if (source[pos] == '\'' and (qed = true))
-  { SingleQuoteInBlock:
-    while (source[++pos])
-    {
-      if (source[pos] == '\'')
-        break;
-      if (source[pos] == '\\' && source[pos + 1])
-        ++pos;
-    }
-    ret += string(source + cut_beginning_string(spos), cut_termining_string(pos-spos));
-    if (source[pos])
-      ++pos;
-  }
-  else
+  char quote = '\0';
+
+  while (source[pos])
   {
-    while (source[pos] and !is_useless(source[pos]))
-      if (source[++pos] == '"') {
-        ret = string(source + spos, pos - spos); spos=pos;
-        goto DoubleQuoteInBlock;
+    const char current = source[pos];
+
+    if (quote == '\0')
+    {
+      if (is_useless(current))
+        break;
+
+      if (current == '"' || current == '\'')
+      {
+        quote = current;
+        qed = true;
+        ++pos;
+        continue;
       }
-      else if (source[pos] == '\'') {
-        ret = string(source + spos, pos - spos); spos=pos;
-        goto SingleQuoteInBlock;
+    }
+    else
+    {
+      if (current == '\\' && source[pos + 1])
+      {
+        ret.push_back(source[pos++]);
+        ret.push_back(source[pos++]);
+        continue;
       }
-    ret = string(source + spos, pos - spos);
+
+      if (current == quote)
+      {
+        quote = '\0';
+        ++pos;
+        continue;
+      }
+    }
+
+    ret.push_back(source[pos++]);
   }
 
   while (is_useless(source[pos])) pos++;
@@ -500,10 +499,16 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
       DWORD creationFlags = CREATE_DEFAULT_ERROR_MODE;
       if (build_enable_stop)
         creationFlags |= CREATE_NEW_PROCESS_GROUP;
+
+      // Handle inheritance is unnecessary when no output
+      // redirection handles have been created.
+      const BOOL inherit_handles =
+          (!redirout.empty() || !redirerr.empty()) ? TRUE : FALSE;
+        
       if (CreateProcessA(application_name.c_str(),
                          parameters.empty() ? NULL :
                          &parameters[0],
-                         NULL,&inheritibility,TRUE,creationFlags,
+                         NULL,&inheritibility,inherit_handles,creationFlags,
                          Cenviron_use,NULL,&StartupInfo,&ProcessInformation))
       {
         DWORD timeout = build_enable_stop ? 10 : INFINITE;
@@ -646,12 +651,26 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 #endif
 
     using std::vector;
+ 
+    // Ensure that a descriptor remains available after execve(). 
+    // dup2() clears FD_CLOEXEC when source and target differ. 
+    // When they are identical, it does not. 
+    static bool duplicate_for_exec(int source, int target) 
+    { 
+      if (source != target) 
+        return dup2(source, target) != -1; 
+ 
+      const int flags = fcntl(target, F_GETFD); 
+      return flags != -1 && 
+             fcntl(target, F_SETFD, flags & ~FD_CLOEXEC) != -1; 
+    } 
+    
     static int open_redirection_file(const string& path)
     {
       int fd;
       do {
         fd = open(path.c_str(),
-                  O_WRONLY | O_CREAT | O_NOFOLLOW |
+                  O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | 
                   O_NONBLOCK | O_NOCTTY,
                   laxpermissions);
       } while (fd == -1 && errno == EINTR);
@@ -688,11 +707,49 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
 #if CURRENT_PLATFORM_ID == OS_FREEBSD
     vector<pid_t> ProcIdFromParentProcId(pid_t parentProcId) {
-      vector<pid_t> vec; int cntp;
-      if (kinfo_proc *proc_info = kinfo_getallproc(&cntp)) {
-        for (int i = 0; i < cntp; i++) {
-          if (proc_info[i].ki_ppid == parentProcId) {
-            vec.push_back(proc_info[i].ki_pid);
+      vector<pid_t> vec;+
+
+      const int required_bytes =
+          proc_listpids(PROC_ALL_PIDS, 0, nullptr, 0);
+
+      if (required_bytes <= 0)
+        return vec;
+
+      const size_t pid_capacity =
+          static_cast<size_t>(required_bytes) / sizeof(pid_t);
+
+      if (pid_capacity == 0)
+        return vec;
+
+
+      vector<pid_t> proc_info(pid_capacity, 0);
+
+     const size_t buffer_bytes =
+          proc_info.size() * sizeof(pid_t);
+
+      const int returned_bytes = proc_listpids(
+          PROC_ALL_PIDS, 0,
+          proc_info.data(),
+          static_cast<int>(buffer_bytes));
+
+      if (returned_bytes <= 0)
+        return vec;
+
+      const size_t returned_count =
+          static_cast<size_t>(returned_bytes) / sizeof(pid_t);
+
+      if (returned_count > proc_info.size())
+        return vec;
+
+      for (size_t i = 0; i < returned_count; ++i) {
+        const pid_t process_id = proc_info[i];
+
+       if (process_id <= 0)
+          continue;
+
+        if (parentProcId ==
+            ParentProcIdFromProcId(process_id)) {
+          vec.push_back(process_id);
           }
         }
         free(proc_info);
@@ -910,11 +967,12 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
       // Prepare the environment before fork().
       // The child should not allocate memory before execve().
+      vector<string> environment;
       vector<char*> usenviron;
       try
       {
         const auto has_environment_name =
-            [&usenviron](const char* entry) -> bool
+            [&environment](const char* entry) -> bool
         {
           const char* separator = strchr(entry, '=');
           if (!separator || separator == entry)
@@ -922,16 +980,13 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
 
           const size_t name_length =
               static_cast<size_t>(separator - entry);
-
-          for (const char* existing : usenviron)
+          for (const string& existing : environment)
           {
-            const char* existing_separator =
-                strchr(existing, '=');
+            const size_t existing_separator =
+                existing.find('=');
 
-            if (existing_separator &&
-                static_cast<size_t>(
-                    existing_separator - existing) == name_length &&
-                memcmp(existing, entry, name_length) == 0)
+           if (existing_separator == name_length &&
+                memcmp(existing.data(), entry, name_length) == 0)
               return true;
           }
 
@@ -948,17 +1003,22 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
             }
 			  
             if (!has_environment_name(*i))
-              usenviron.push_back(const_cast<char*>(*i));
+             environment.emplace_back(*i);
           }
         }
 
         if (environ) {
           for (char** i = environ; *i; ++i) {
             if (!has_environment_name(*i))
-              usenviron.push_back(*i);
+              environment.emplace_back(*i);
           }
         }
 
+        // Build the mutable pointer array only after all strings
+        // have been stored. Do not modify environment afterwards.
+        usenviron.reserve(environment.size() + 1);
+        for (string& entry : environment)
+          usenviron.push_back(entry.data());
 
         usenviron.push_back(nullptr);
       }
@@ -990,7 +1050,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
         // Redirect STDIN
         // Background process groups get SIGTTIN if
         // reading from the terminal.
-        int infd = open("/dev/null", O_RDONLY);
+        int infd = open("/dev/null", O_RDONLY | O_CLOEXEC); 
         if (infd == -1) {
           static const char message[] =
               "ENIGMA: Cannot open /dev/null\n";
@@ -998,7 +1058,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
                       sizeof(message) - 1);
           _exit(127);
 	  }
-        if (dup2(infd, STDIN_FILENO) == -1) {
+        if (!duplicate_for_exec(infd, STDIN_FILENO)) { 
           static const char message[] =
               "ENIGMA: Cannot redirect stdin\n";
           (void)write(STDERR_FILENO, message,
@@ -1026,7 +1086,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
                         sizeof(message) - 1);
             _exit(127);
           }
-          if (dup2(filedes, STDOUT_FILENO) == -1) {
+           if (!duplicate_for_exec(filedes, STDOUT_FILENO)) { 
             static const char message[] =
                 "ENIGMA: Cannot redirect stdout\n";
             (void)write(STDERR_FILENO, message,
@@ -1039,7 +1099,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
             close(filedes);
 
           if (redirerr == redirout &&
-              dup2(STDOUT_FILENO, STDERR_FILENO) == -1)
+             !duplicate_for_exec(STDOUT_FILENO, STDERR_FILENO)) 
             _exit(127);
         }
 
@@ -1060,7 +1120,7 @@ void myReplace(std::string& str, const std::string& oldStr, const std::string& n
                         sizeof(message) - 1);
             _exit(127);
        }
-          if (dup2(filedes, STDERR_FILENO) == -1) {
+          if (!duplicate_for_exec(filedes, STDERR_FILENO)) {
             static const char message[] =
                 "ENIGMA: Cannot redirect stderr\n";
             (void)write(STDERR_FILENO, message,
