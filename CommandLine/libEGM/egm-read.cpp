@@ -108,7 +108,17 @@ inline void invalidEDLNaming(const fs::path& res, const fs::path& fName) {
 }
 
 inline void yamlErrorPosition(const YAML::Mark errPos) {
-  errStream << "YAML position: line: " << errPos.line << " column: " << errPos.column << std::endl << std::endl;
+  errStream << "YAML position: line: ";
+  if (errPos.line >= 0)
+    errStream << errPos.line + 1;
+  else
+    errStream << "unknown";
+  errStream << " column: ";
+  if (errPos.column >= 0)
+    errStream << errPos.column + 1;
+  else
+    errStream << "unknown";
+  errStream << std::endl << std::endl;
 }
 
 inline void invalidYAMLType(
@@ -152,6 +162,9 @@ bool ResolveResourceFilePath(
     const fs::path& resourcePath,
     const std::string& value,
     fs::path& resolvedPath) {
+		
+  // Never leave a stale result after a failed resolution.
+  resolvedPath.clear();
 
   if (value.empty())
     return false;
@@ -543,7 +556,7 @@ bool EGMFileFormat::RecursivePackBuffer(google::protobuf::Message *m, int id,
     if (field->is_repeated()) {
 
       if (!node.IsSequence()) {
-        invalidYAMLType(yaml, fPath, field);
+        invalidYAMLType(node, fPath, field);
         return false;
       }
 
@@ -608,7 +621,7 @@ bool EGMFileFormat::RecursivePackBuffer(google::protobuf::Message *m, int id,
       YAML::Node n = node;
 
       if ((!n.IsScalar() && field->cpp_type() != CppType::CPPTYPE_MESSAGE) || (!n.IsMap() && field->cpp_type() == CppType::CPPTYPE_MESSAGE)) {
-        invalidYAMLType(yaml, fPath, field);
+        invalidYAMLType(n, fPath, field);
         return false;
       }
 
@@ -694,6 +707,9 @@ inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm)
 
   // Use the staged Protobuf collection.
   auto* instances = rm->mutable_instances();
+  
+  // Prevent multiple EDL files from overwriting one instance.
+  std::set<const buffers::resources::Room_Instance*> assignedInstances;
 
   while (it != end) {
     const fs::directory_entry f = *it;
@@ -766,6 +782,13 @@ inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm)
         std::string code;
         if (!egm_internal::ReadTextFile(f.path(), code))
           return false;
+          
+        if (!assignedInstances.insert(&(*instItr)).second) {
+          errStream << "Error: duplicate EDL assignment for instance "
+                    << instItr->name() << " in " << fPath
+                    << std::endl;
+          return false;
+        }
 
         instItr->set_creation_code(std::move(code));
         continue;
@@ -773,7 +796,7 @@ inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm)
 
       if (!IsNumber(instName)) {
         errStream << "Error: Failed to set instance code. Could not find instance named: " << instName << " in " << fPath << std::endl;
-        continue;
+        return false;
       }
 
       // If its a number check if we have a matching id
@@ -799,9 +822,16 @@ inline bool LoadInstanceEDL(const fs::path& fPath, buffers::resources::Room* rm)
         if (!egm_internal::ReadTextFile(f.path(), code))
           return false;
 
+        if (!assignedInstances.insert(&(*instItr)).second) {
+          errStream << "Error: duplicate EDL assignment for instance ID "
+                    << id << " in " << fPath << std::endl;
+          return false;
+        }
+
         instItr->set_creation_code(std::move(code));
       } else {
         errStream << "Error: Failed to set instance code. Could not find instance with the ID: " << id << " in " << fPath << std::endl;
+        return false;
       }
     }
   }
@@ -864,8 +894,20 @@ if (m->GetDescriptor() != expected.GetDescriptor()) {
     return true;
   }
 
-  if (!FolderExists(fPath)) {
-    errStream << "Error: the resource folder " << fPath << " referenced in the project tree does not exist" << std::endl;
+  // Reject symbolic links and non-directory resource paths.
+  std::error_code directoryError;
+  const fs::file_status directoryStatus =
+      fs::symlink_status(fPath, directoryError);
+
+  if (directoryError || !fs::is_directory(directoryStatus)) {
+    errStream << "Error: invalid resource folder "
+              << fPath;
+
+    if (directoryError) {
+      errStream << ": " << directoryError.message();
+    }
+
+    errStream << std::endl;
     return false;   
   }
 
@@ -991,7 +1033,8 @@ bool EGMFileFormat::LoadTree(
   buffers::TreeNode stagedBuffer;
   stagedBuffer.CopyFrom(*buffer);
   ResourceIDMap stagedMaxID = maxID;
-
+  // Names must be unique among siblings in the same folder.
+  std::set<std::string> childNames;
   for (auto n : yaml) {
     if (!n.IsMap()) {
       errStream << "Error: invalid entry in resource tree"
@@ -1016,13 +1059,21 @@ bool EGMFileFormat::LoadTree(
                   << name << std::endl;
         return false;
       }
-
+      if (!childNames.insert(name).second) {
+        errStream << "Error: duplicate resource tree entry name: "
+                 << name << " in " << fPath << std::endl;
+        return false;
+      }
       if (!n["contents"] || !n["contents"].IsSequence()) {
         errStream << "Error: invalid folder contents: "
                   << name << std::endl;
         return false;
       }
-      
+      if (!childNames.insert(name).second) {
+        errStream << "Error: duplicate resource tree entry name: "
+                  << name << " in " << fPath << std::endl;
+        return false;
+      }      
       b->set_name(name);
       b->mutable_folder();
       if (!LoadTree(fPath / name, n["contents"], b, stagedMaxID, depth + 1))
@@ -1258,6 +1309,31 @@ bool EGMFileFormat::LoadDirectory(
       n->mutable_folder()->add_children()->CopyFrom(stagedChild);
       ++nextID;
     } else if (ext == ".vert") {
+      // A shader directory with the same stem has already
+      // been imported through the .shdr resource handler.
+      const fs::path shaderDirectory =
+          path.parent_path() / (path.stem().string() + ".shdr");
+
+      std::error_code shaderStatusError;
+      const fs::file_status shaderStatus =
+          fs::symlink_status(shaderDirectory, shaderStatusError);
+
+      if (shaderStatusError) {
+        errStream << "Error: cannot inspect shader resource "
+                  << shaderDirectory << ": "
+                  << shaderStatusError.message() << std::endl;
+        return false;
+      }
+
+      if (fs::is_symlink(shaderStatus)) {
+        errStream << "Error: symbolic link used as shader resource: "
+                  << shaderDirectory << std::endl;
+        return false;
+      }
+
+      if (fs::is_directory(shaderStatus))
+        continue;
+		
       int& nextID = stagedMaxID.at(Type::kShader);
       if (nextID == std::numeric_limits<int>::max()) {
         errStream << "Error: shader ID limit reached in "
@@ -1539,9 +1615,19 @@ std::unique_ptr<buffers::Project> EGMFileFormat::LoadProject(const fs::path& fNa
   }
 
   if (!LoadEGM(fName, proj->mutable_game()))
+  if (!ResourceSanityCheck(proj->mutable_game()->mutable_root())) {
+    return nullptr;
+  }  
     return proj;
     
-  if (!ResourceSanityCheck(proj->mutable_game()->mutable_root()))
+  if (!ResourceSanityCheck(proj->mutable_game()->mutable_root())) {
+    proj->mutable_game()->Clear();
+
+    for (auto& entry : maxID)
+      entry.second = 0;
+
+    return proj;
+  }
 
   return proj;
 }
