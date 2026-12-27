@@ -7,6 +7,16 @@
 #include <stack>
 #include <cstdlib>
 #include <ctime>
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 bool IsInside(const fs::path& file, const fs::path& root) {
   if (file.empty() || root.empty()) {
@@ -32,12 +42,39 @@ bool IsInside(const fs::path& file, const fs::path& root) {
   if (ec) {
     return false;
   }
+  
+  // Windows paths are case-insensitive for ordinary
+  // filesystem path comparisons. Linux paths remain
+  // case-sensitive.
+  const auto sameComponent = [](const fs::path& lhs,
+                                const fs::path& rhs) {
+#ifdef _WIN32
+    const std::wstring left = lhs.native();
+    const std::wstring right = rhs.native();
+
+    return CompareStringOrdinal(
+        left.c_str(), static_cast<int>(left.size()),
+        right.c_str(), static_cast<int>(right.size()),
+        TRUE) == CSTR_EQUAL;
+#else
+    return lhs == rhs;
+#endif
+  };
+
+  // Reject different filesystem roots.
+  if (!sameComponent(canonicalRoot.root_name(),
+                     canonicalFile.root_name()) ||
+      canonicalRoot.root_directory() !=
+          canonicalFile.root_directory()) {
+    return false;
+  }
 
   auto rootIt = canonicalRoot.begin();
   auto fileIt = canonicalFile.begin();
 
   for (; rootIt != canonicalRoot.end(); ++rootIt, ++fileIt) {
-    if (fileIt == canonicalFile.end() || *rootIt != *fileIt) {
+    if (fileIt == canonicalFile.end() ||
+        !sameComponent(*rootIt, *fileIt)) {
       return false;
     }
   }
@@ -123,10 +160,19 @@ fs::path InternalizeFile(const fs::path &file,
               << egm_root << "\": " << ec.message() << std::endl;
     return "";
   }
+  // Resolve the resource directory before creating anything.
+  const fs::path canonical_directory =
+      fs::weakly_canonical(directory, ec);
+
+  if (ec || !IsInside(canonical_directory, canonical_root)) {
+    std::cerr << "Unsafe EGM resource directory: "
+              << directory << std::endl;
+    return "";
+  }
 
   if (IsInside(demistified, canonical_root)) {
     const fs::path relative = fs::relative(
-        demistified, directory, ec);
+       demistified, canonical_directory, ec);
 
     if (ec) {
       std::cerr << "Failed to create relative path for \""
@@ -137,12 +183,16 @@ fs::path InternalizeFile(const fs::path &file,
     return relative;
   }
   
-  if (!CreateDirectory(directory/data)) {
+  const fs::path data_directory = canonical_directory / data;
+
+  if (!CreateDirectory(data_directory)) {
     std::cerr << "Failed to copy \"" << file
               << "\" into EGM: could not create output directory." << std::endl;
     return "";
   }
-  const fs::path canonical_data = fs::canonical(directory/data, ec);
+  
+  const fs::path canonical_data = fs::canonical(data_directory, ec);
+  
   if (ec || !IsInside(canonical_data, canonical_root)) {
     std::cerr << "Unsafe EGM data directory: "
               << directory/data << std::endl;
@@ -169,16 +219,24 @@ fs::path InternalizeFile(const fs::path &file,
 }
 
 fs::path TempFileName(const string &pattern) {
-  static int increment = 0;
-  static std::string prefix = "";
-  if (prefix.empty()) {
-    // init random seed
-    srand(time(NULL));
-    // prefix 5 random digits
-    for (size_t i = 0; i < 5; ++i)
-      prefix += std::to_string(rand() % 10);
-  }
-  std::string name = prefix + pattern + std::to_string(increment++);
+  static std::atomic<std::uint64_t> increment{0};
+
+  const auto timestamp =
+      std::chrono::steady_clock::now()
+          .time_since_epoch().count();
+
+  const auto threadId =
+      std::hash<std::thread::id>{}(
+          std::this_thread::get_id());
+
+  const auto sequence =
+      increment.fetch_add(1, std::memory_order_relaxed);
+
+  std::string name =
+      std::to_string(timestamp) + "_" +
+      std::to_string(threadId) + "_" +
+      std::to_string(sequence) + pattern;
+
   return fs::temp_directory_path() / name;
 }
 
@@ -214,18 +272,51 @@ void DeleteFolder(const fs::path &fName) {
     return;
   }
 
-  if (fName == fName.root_path()) {
-    std::cerr << "Refusing to remove filesystem root: "
-              << fName << std::endl;
+  // Reject parent-directory traversal.
+  for (const auto& component : fName) {
+    if (component == "..") {
+      std::cerr << "Refusing to remove folder containing '..': "
+                << fName << std::endl;
+      return;
+    }
+  }
+
+  std::error_code ec;
+  const fs::path absolutePath =
+      fs::absolute(fName, ec).lexically_normal();
+
+  if (ec) {
+   std::cerr << "Failed to resolve folder path \""
+              << fName << "\": " << ec.message() << std::endl;
+    return;
+  }
+
+  if (absolutePath == absolutePath.root_path()) {
+ std::cerr << "Refusing to remove filesystem root: "
+              << absolutePath << std::endl;
+    return;
+  }
+
+  const fs::path currentDirectory =
+      fs::current_path(ec).lexically_normal();
+
+  if (ec) {
+    std::cerr << "Failed to resolve current directory: "
+              << ec.message() << std::endl;
+    return;
+  }
+
+  if (absolutePath == currentDirectory) {
+    std::cerr << "Refusing to remove current working directory: "
+              << absolutePath << std::endl;
     return;
   }
 	
-  std::error_code ec;
-  fs::remove_all(fName, ec);
+  fs::remove_all(absolutePath, ec);
 
   if (ec) {
     std::cerr << "Failed to remove folder \""
-              << fName << "\": "
+              << absolutePath << "\": "
               << ec.message() << std::endl;
   }
 }
