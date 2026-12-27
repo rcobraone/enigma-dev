@@ -185,9 +185,24 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m)
                << std::endl;
     return false;
   }
+  // Validate the resource directory before creating it.
+  if (!IsInside(dir, egm_root)) {
+    errStream << "Unsafe YAML output directory: "
+              << dir << std::endl;
+    return false;
+  }
 	
   if (!CreateDirectory(dir))
     return false;
+    
+  const fs::path propertiesFile = dir / "properties.yaml";
+
+  // Validate the final output path before opening the file.
+  if (!IsInside(propertiesFile, egm_root)) {
+    errStream << "Unsafe YAML output file: "
+              << propertiesFile << std::endl;
+    return false;
+  }
 
   YAML::Emitter yaml;
   yaml << YAML::BeginMap;
@@ -201,7 +216,7 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m)
     return false;
   }  
 
-  std::ofstream out{(dir/"properties.yaml").string()};
+  std::ofstream out{propertiesFile};
   if (!out) {
     errStream << "Failed to open resource properties file "
               << dir/"properties.yaml" << " for write!" << std::endl;
@@ -226,7 +241,16 @@ bool WriteYaml(const fs::path &egm_root, const fs::path &dir, proto::Message *m)
   return true;
 }
 
-bool WriteScript(string fName, const buffers::resources::Script &scr) {
+bool WriteScript(const fs::path &fName,
+                 const fs::path &egm_root,
+                 const buffers::resources::Script &scr) {
+
+  // Validate script output path before opening the file.
+  if (!IsInside(fName, egm_root)) {
+    errStream << "Unsafe script output path: "
+              << fName << std::endl;
+    return false;
+  }
 
   std::ofstream fout{fName};
   if (!fout) {
@@ -252,15 +276,28 @@ bool WriteScript(string fName, const buffers::resources::Script &scr) {
   return true;
 }
 
-bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
+bool WriteShader(const fs::path &fName,
+                 const fs::path &egm_root,
+                 const buffers::resources::Shader &shdr) {
 
-  const string vertexFile = fName + ".vert";
-  const string fragmentFile = fName + ".frag";
+  fs::path vertexFile = fName;
+  fs::path fragmentFile = fName;
+  vertexFile += ".vert";
+  fragmentFile += ".frag";
+
+  // Validate both output paths before opening either file.
+  if (!IsInside(vertexFile, egm_root) ||
+      !IsInside(fragmentFile, egm_root)) {
+    errStream << "Unsafe shader output path: "
+              << fName << std::endl;
+    return false;
+  }
 
   std::ofstream vout{vertexFile};
   if (!vout) {
     errStream << "Failed to open vertex shader "
-              << vertexFile << " for writing." << std::endl;
+              << vertexFile << " for writing."
+              << std::endl;
     return false;
   }
   
@@ -271,6 +308,7 @@ bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
               << vertexFile << std::endl;
     return false;
   }
+  
   vout.close();
   if (vout.fail()) {
     errStream << "Failed to close vertex shader "
@@ -281,7 +319,8 @@ bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
   std::ofstream fout{fragmentFile};
   if (!fout) {
     errStream << "Failed to open fragment shader "
-              << fragmentFile << " for writing." << std::endl;
+              << fragmentFile << " for writing."
+              << std::endl;
     return false;
   }
 
@@ -292,12 +331,14 @@ bool WriteShader(string fName, const buffers::resources::Shader &shdr) {
               << fragmentFile << std::endl;
     return false;
   }
+  
   fout.close();
   if (fout.fail()) {
     errStream << "Failed to close fragment shader "
               << fragmentFile << std::endl;
     return false;
   }
+  
   return true;
 }
 
@@ -331,6 +372,12 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
   if (room == nullptr) {
     errStream << "Cannot write null room."
               << std::endl;
+    return false;
+  }
+  // Prevent writing room data outside the EGM project.
+  if (!IsInside(dir, egm_root)) {
+    errStream << "Unsafe room output directory: "
+              << dir << std::endl;
     return false;
   }
 				   
@@ -370,7 +417,15 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
   }
 
   // Write the code to edl
-  if (std::ofstream fout{(dir/"roomcreate.edl").string()}) {
+  const fs::path roomCodeFile = dir / "roomcreate.edl";
+
+  if (!IsInside(roomCodeFile, egm_root)) {
+    errStream << "Unsafe room creation code path: "
+              << roomCodeFile << std::endl;
+    return false;
+  }
+
+  if (std::ofstream fout{roomCodeFile.string()}) {
     fout << room->creation_code();
     fout.flush();
     if (!fout) {
@@ -413,6 +468,13 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
       }
 
       const fs::path edlFile = dir / filename;
+
+      if (!IsInside(edlFile, egm_root)) {
+        errStream << "Unsafe instance creation code path: "
+                  << edlFile << std::endl;
+        return false;
+      }
+      
       std::ofstream fout{edlFile};
 
       if (!fout) {
@@ -471,7 +533,15 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
     return false;
   }
  
-  std::ofstream out{(dir/"properties.yaml").string()};
+  const fs::path propertiesFile = dir / "properties.yaml";
+
+  if (!IsInside(propertiesFile, egm_root)) {
+    errStream << "Unsafe room properties path: "
+              << propertiesFile << std::endl;
+    return false;
+  }
+
+  std::ofstream out{propertiesFile.string()};
   if (!out) {
     errStream << "Failed to open resource properties file "
               << dir/"properties.yaml" << " for write!" << std::endl;
@@ -496,10 +566,25 @@ bool WriteRoom(const fs::path &egm_root, const fs::path &dir,
   return true;
 }
 
-bool WriteTimeline(const fs::path &/*egm_root*/, const fs::path &dir,
-                   const buffers::resources::Timeline& timeline) {
+bool WriteTimeline(const fs::path &egm_root, const fs::path &dir,
+                   const buffers::resources::Timeline& timeline) {					   
+
+  // Validate timeline directory before creating it.
+  if (!IsInside(dir, egm_root)) {
+    errStream << "Unsafe timeline output directory: "
+              << dir << std::endl;
+    return false;
+  }
+					   
   if (!CreateDirectory(dir))
     return false;
+
+  // Check again after directory creation.
+  if (!IsInside(dir, egm_root)) {
+    errStream << "Timeline directory escaped EGM root: "
+              << dir << std::endl;
+    return false;
+  }
 
   std::set<int> writtenSteps;
   for (auto &m : timeline.moments()) {
@@ -511,12 +596,21 @@ bool WriteTimeline(const fs::path &/*egm_root*/, const fs::path &dir,
 	  
     const fs::path edlFile =
         dir / ("step[" + std::to_string(m.step()) + "].edl");
+
+    // Validate each output file before opening it.
+    if (!IsInside(edlFile, egm_root)) {
+      errStream << "Unsafe timeline moment output path: "
+                << edlFile << std::endl;
+      return false;
+    }
+        
     std::ofstream fout{edlFile};
     if (!fout) {
       errStream << "Failed to open timeline moment "
                 << edlFile << " for write" << std::endl;
       return false;
-    }    
+    }
+        
     fout << m.code();
     fout.flush();
     if (!fout) {
@@ -539,36 +633,16 @@ bool WriteTimeline(const fs::path &/*egm_root*/, const fs::path &dir,
 }  // namespace
 namespace egm {
 
-namespace {
-
-bool IsPathInside(const fs::path& path, const fs::path& root) {
-  std::error_code ec;
-
-  const fs::path canonicalRoot =
-      fs::weakly_canonical(root, ec);
-  if (ec)
-    return false;
-
-  const fs::path canonicalPath =
-      fs::weakly_canonical(path, ec);
-  if (ec)
-    return false;
-
-  auto rootIt = canonicalRoot.begin();
-  auto pathIt = canonicalPath.begin();
-
-  for (; rootIt != canonicalRoot.end(); ++rootIt, ++pathIt) {
-    if (pathIt == canonicalPath.end() || *rootIt != *pathIt)
-      return false;
-  }
-
-  return true;
-}
-
-}  // namespace
 
 bool EGMFileFormat::WriteObject(const fs::path &egm_root, const fs::path &dir,
                       const buffers::resources::Object& object) const {
+
+  if (!IsInside(dir, egm_root)) {
+    errStream << "Unsafe object output directory: "
+              << dir << std::endl;
+    return false;
+  }
+						  
   buffers::resources::Object cleaned = object;
   auto events = object.egm_events();
   cleaned.clear_egm_events();
@@ -615,10 +689,15 @@ bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
     vertexPath += ".vert";
     fragmentPath += ".frag";
 
-    if (!IsInside(vertexPath, egm_root) ||
-        !IsInside(fragmentPath, egm_root)) {
-        errStream << "Unsafe shader output path: "
-                  << newDir << std::endl;
+      if (!IsInside(vertexPath, egm_root)) {
+        errStream << "Unsafe vertex shader path: "
+                  << vertexPath << std::endl;
+        return false;
+      }
+
+      if (!IsInside(fragmentPath, egm_root)) {
+        errStream << "Unsafe fragment shader path: "
+                  << fragmentPath << std::endl;
         return false;
 	}
       }
@@ -645,7 +724,7 @@ bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
   switch (res->type_case()) {
    case Type::kBackground:
     newDir += ".bkg";
-    if (!IsPathInside(newDir, egm_root))
+    if (!IsInside(newDir, egm_root))
       return false;    
     return egm_internal::WriteYaml(egm_root, newDir, res->mutable_background());
    case Type::kFont:
@@ -662,14 +741,11 @@ bool EGMFileFormat::WriteRes(buffers::TreeNode* res, const fs::path &dir,
     return egm_internal::WriteRoom(egm_root, newDir, res->mutable_room());
    case Type::kScript:
     newDir += ".edl";
-    if (!IsPathInside(newDir, egm_root)) {
-      errStream << "Unsafe script output path: "
-                << newDir << std::endl;
-      return false;
-    }    
-    return egm_internal::WriteScript(newDir.string(), res->script());
+      return egm_internal::WriteScript(
+          newDir, egm_root, res->script());
    case Type::kShader:
-    return egm_internal::WriteShader(newDir.string(), res->shader());
+      return egm_internal::WriteShader(
+          newDir, egm_root, res->shader());
    case Type::kSound:
     newDir += ".snd";
     return egm_internal::WriteYaml(egm_root, newDir, res->mutable_sound());
