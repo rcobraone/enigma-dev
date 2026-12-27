@@ -19,7 +19,9 @@
 #include "strings_util.h"
 #include <algorithm>
 #include <cctype>
-
+#include <set>
+#include <vector>
+#include <utility>
 
 namespace egm {
 	
@@ -130,15 +132,21 @@ bool WriteObjectEvents(const fs::path& fPath, const google::protobuf::RepeatedPt
   std::error_code ec;
   if (!fs::is_directory(fPath, ec) || ec)
     return false;
+    
+  // Validate all event names before writing any files.
+  std::set<std::string> eventNames;
+  std::vector<std::pair<fs::path, std::string>> outputs;
+  outputs.reserve(events.size());
 
   for (auto &e : events) {
     auto event = event_data->get_event(e.id(), {e.arguments().begin(), e.arguments().end()});
+    
 const std::string eventName = event.IdString();
+
 if (!IsSafeEventName(eventName))
   return false;
 
 const fs::path eventPath(eventName);
-
 if (eventPath.empty() ||
     eventPath.has_root_path() ||
     eventPath.has_root_name() ||
@@ -149,26 +157,48 @@ if (eventPath.empty() ||
   return false;
 }
 
-for (const unsigned char ch : eventName) {
-  if (ch < 0x20 || ch == 0x7F) {
-    return false;
-  }
-}
+    // Windows filenames are case-insensitive.
+    std::string normalizedName = eventName;
+    std::transform(
+        normalizedName.begin(), normalizedName.end(),
+        normalizedName.begin(),
+        [](unsigned char ch) {
+          if (ch >= 'A' && ch <= 'Z')
+            return static_cast<char>(ch - 'A' + 'a');
+          return static_cast<char>(ch);
+        });
 
-auto edlFile = fPath / (eventName + ".edl");
-    std::ofstream fout{edlFile};
+    if (!eventNames.insert(normalizedName).second) {
+      errStream << "Duplicate object event filename: "
+                << eventName << std::endl;
+      return false;
+    }
+
+    const fs::path edlFile = fPath / (eventName + ".edl");
+    outputs.emplace_back(edlFile, e.code());
+  }
+
+  // Only start writing after every event has passed validation.
+  for (const auto& output : outputs) {
+    std::ofstream fout{output.first};
     if (!fout) {
+      errStream << "Failed to open object event file: "
+                << output.first << std::endl;		
       return false;
     }
     
-    fout << e.code();
+    fout << output.second;
     fout.flush();
     if (!fout) {
+      errStream << "Failed to write object event file: "
+                << output.first << std::endl;		
       return false;
     }
 
     fout.close();
     if (fout.fail()) {
+      errStream << "Failed to close object event file: "
+                << output.first << std::endl;		
       return false;
     }    
   }
